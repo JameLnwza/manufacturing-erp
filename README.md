@@ -1,0 +1,67 @@
+# 製造業 ERP｜Manufacturing ERP
+
+一套可實際操作的小型製造業 ERP，示範虛構自行車廠「晨風單車」從接單到出貨的完整流程。介面支援繁體中文與英文。
+
+*A small, working manufacturing ERP for a fictional bicycle maker, covering order to shipment. The interface is available in Traditional Chinese and English.*
+
+![今日總覽](docs/dashboard.jpg)
+
+## 功能
+
+| 模組 | 內容 |
+|---|---|
+| 銷售 | 接單、分批出貨、逾期與可能遲交提醒 |
+| MRP | 多階 BOM 展開、淨需求、批量、前置時間、安全庫存、需求追溯、例外訊息、供需明細表 |
+| 缺料跟催 | 依開工順序分配庫存與在途量，列出該催的單、卡住的工單與受影響的訂單；更新供應商交期 |
+| 排程 | 工單甘特圖與齊套日，依齊套日建議改期 |
+| 產能 | 各工作站每週粗略產能（RCCP） |
+| 採購 | 依供應商合併採購單、分批收貨、進料檢驗與退貨 |
+| 生產 | 工單下達、齊套檢查與領料、逐道工序報工、報廢原因 |
+| 庫存 | 異動帳、盤點、可用量 |
+| 成本 | 標準成本逐階累加、工單材料與人工差異 |
+
+![MRP](docs/mrp.jpg)
+
+![生產排程](docs/schedule.jpg)
+
+## 執行
+
+需要 Node.js 24 以上，不需另外安裝資料庫。
+
+```powershell
+npm install
+npm start
+```
+
+開啟 http://localhost:4100 。第一次啟動會自動建立示範資料。
+
+其他指令：`npm test`（測試）、`npm run typecheck`（型別檢查）。
+
+## 設計重點
+
+- **MRP 引擎是純函式**（`server/mrp.ts`）：不碰資料庫和時鐘，每條規則都能單獨測試。依低階碼（low-level code）排序，共用料件只會在所有上階需求到齊後計算一次。
+- **庫存只增不改**：現有量永遠等於異動帳加總，資料庫 trigger 禁止修改或刪除帳目。
+- **交易要嘛全成功，要嘛全不變**：例如工單缺一種料，就整套都不領。
+- **工單保留當時的 BOM 與途程**：之後修改主檔，不會改寫歷史工單。
+- **示範資料是模擬出來的**：約 10 週的工廠歷史，全部透過和介面相同的商業邏輯產生，測試會核對帳目與單據一致。
+
+技術：TypeScript、Node.js、Express、SQLite、React、Vite。
+
+```
+server/  mrp.ts 計算引擎 · kitting.ts 齊套分析 · services.ts 交易 · queries.ts 查詢 · app.ts API · seed.ts 工廠模擬
+web/     React 介面
+test/    MRP、交易流程、API 測試
+docs/    截圖
+```
+
+## 已知範圍
+
+這是學習與展示用專案，不是可直接上線的系統：
+
+- 沒有登入與權限，預設只接受本機連線
+- 沒有總帳、應收應付、發票與稅務
+- 每張銷售訂單只有一個品項；沒有批號／序號追溯與多倉
+- MRP 假設產能無限，工作日只排除週末，不含國定假日
+- 沒有採購價格差異；修改標準單價會直接重估現有庫存
+
+本專案在 AI 協助下完成。

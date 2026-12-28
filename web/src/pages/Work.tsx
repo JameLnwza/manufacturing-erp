@@ -1,0 +1,74 @@
+import { useState } from 'react';
+import { cash, day, FormModal, Item, Load, num, Page, qty, reasonOptions, Table, Tag, useBusy, useData, useName, useShell, useT, WoStatus, type Row } from '../lib.tsx';
+
+export function WorkOrders() {
+  const t = useT();
+  const d = useData<Row[]>('/work-orders');
+  const [closed, setClosed] = useState(false);
+  return (
+    <Page title={t('生產工單', 'Work orders')}
+      actions={<label className="check"><input type="checkbox" checked={closed} onChange={e => setClosed(e.target.checked)} />{t('顯示已完工', 'Show closed')}</label>}
+      note={t('工單（製令）告訴現場做什麼、做多少、何時完成。生命週期是：已計畫 → 下達 → 領料 → 逐道工序報工 → 完工入庫。',
+        'A work order tells the shop floor what to make, how many, and by when: planned, released, material issued, each operation reported, finished goods received.')}>
+      <Load of={d}>{() => {
+        const rows = d.data!.filter(w => closed || w.status !== 'CLOSED');
+        return rows.length ? <Table label={t('生產工單', 'Work orders')} head={[t('工單', 'Work order'), t('產品', 'Item'), [t('數量', 'Qty')], [t('良品', 'Good')], [t('報廢', 'Scrap')], t('開工', 'Start'), t('完工', 'Due'), t('狀態', 'Status'), t('提醒', 'Alerts')]}>
+          {rows.map(w => <tr key={w.id} className={w.status === 'CLOSED' ? 'done' : ''}>
+            <td><a href={`#/work/${w.id}`}><b>{w.no}</b></a></td><td><Item r={w} /></td><td className="n">{qty(w.qty)}</td><td className="n">{qty(w.good)}</td><td className="n">{w.scrap || ''}</td>
+            <td>{day(w.start_date)}</td><td>{day(w.due_date)}</td><td><WoStatus s={w.status} /></td>
+            <td>{w.overdue && <Tag tone="bad">{t('逾期', 'Overdue')}</Tag>} {w.short > 0 && <Tag tone="warn">{t(`缺 ${w.short} 種料`, `${w.short} short`)}</Tag>}</td>
+          </tr>)}
+        </Table> : <p className="empty">{t('沒有進行中的工單。到 MRP 頁把自製建議轉單。', 'No open work orders. Convert make suggestions on the MRP page.')}</p>;
+      }}</Load>
+    </Page>
+  );
+}
+
+export function WorkOrder({ id }: { id: string }) {
+  const t = useT();
+  const name = useName();
+  const { act, lang } = useShell();
+  const d = useData(`/work-orders/${id}`);
+  const [op, setOp] = useState<Row | null>(null);
+  const [busy, run] = useBusy();
+  return <Load of={d}>{() => {
+    const w = d.data;
+    const post = (what: string, msg: string) => run(() => act(`/work-orders/${w.id}/${what}`, {}, msg));
+    const steps = ['PLANNED', 'RELEASED', 'IN_PROGRESS', 'CLOSED'];
+    const costs: [string, number, number][] = [
+      [t('材料', 'Material'), w.cost.std_material, w.cost.act_material], [t('人工與製費', 'Labor and overhead'), w.cost.std_labor, w.cost.act_labor],
+      [t('合計', 'Total'), w.cost.std_material + w.cost.std_labor, w.cost.act_material + w.cost.act_labor]];
+    return (
+      <Page title={`${w.no}・${name(w)} × ${qty(w.qty)}`} actions={<>
+        <a href="#/work">{t('所有工單', 'All work orders')}</a>
+        {w.status === 'PLANNED' && <button className="primary" disabled={busy} onClick={() => post('release', t('工單已下達', 'Released'))}>{t('下達工單', 'Release')}</button>}
+        {w.status === 'RELEASED' && <button className="primary" disabled={busy || w.short > 0} onClick={() => post('issue', t('已領料，可以開始報工', 'Material issued. You can report work now'))}>{w.short ? t('缺料，無法領料', 'Short of material') : t('整套領料', 'Issue material')}</button>}
+      </>}>
+        <ol className="steps">{steps.map((s, i) => <li key={s} className={i <= steps.indexOf(w.status) ? 'on' : ''}><WoStatus s={s} /></li>)}</ol>
+        <p className="muted">{t(`${w.start_date} 開工，${w.due_date} 完工`, `Start ${w.start_date}, due ${w.due_date}`)}{w.pegs && t(`。支援訂單：${w.pegs.split(',').join('、')}`, `. For sales orders: ${w.pegs.split(',').join(', ')}`)}</p>
+        <section><h2>{t('工序與報工', 'Operations')}</h2>
+          <Table label={t('工序', 'Operations')} head={[t('序', 'Seq'), t('工序', 'Operation'), t('工作站', 'Work center'), [t('待加工', 'Waiting')], [t('良品', 'Good')], [t('報廢', 'Scrap')], [t('計畫工時', 'Planned min')], [t('實際工時', 'Actual min')], '']}>
+            {w.operations.map((o: Row) => <tr key={o.id}><td>{o.seq}</td><td>{name(o)}</td><td>{o.code} {name(o, 'wc')}</td><td className="n">{o.waiting || ''}</td><td className="n">{qty(o.good)}</td><td className="n">{o.scrap || ''}</td><td className="n">{num(o.planned_min)}</td><td className="n">{o.actual_min ? num(o.actual_min) : ''}</td>
+              <td className="row-actions">{o.waiting > 0 && <button onClick={() => setOp(o)}>{t('報工', 'Report')}</button>}</td></tr>)}
+          </Table></section>
+        <section><h2>{t('用料', 'Materials')}</h2>
+          <Table label={t('用料', 'Materials')} head={[t('料件', 'Item'), [t('需求', 'Required')], [t('已領', 'Issued')], [t('現有庫存', 'On hand')], '']}>
+            {w.materials.map((m: Row) => { const need = m.required - m.issued; return <tr key={m.item_id}><td><Item r={m} /></td><td className="n">{qty(m.required)} <small>{m.uom}</small></td><td className="n">{qty(m.issued)}</td><td className="n">{qty(m.on_hand)}</td>
+              <td>{need > m.on_hand + 1e-6 ? <Tag tone="bad">{t(`缺 ${qty(need - m.on_hand)}`, `Short ${qty(need - m.on_hand)}`)}</Tag> : need > 0 ? <Tag tone="ok">{t('足夠', 'Available')}</Tag> : null}</td></tr>; })}
+          </Table></section>
+        {w.status === 'CLOSED' && <section><h2>{t('成本差異', 'Cost variance')}</h2>
+          <p className="muted">{t('標準成本＝良品數 × 單位標準成本。實際高於標準，通常是報廢或工時超出。', 'Standard = good quantity × unit standard cost. Actual above standard usually means scrap or extra labor.')}</p>
+          <Table label={t('成本差異', 'Cost variance')} head={['', [t('標準', 'Standard')], [t('實際', 'Actual')], [t('差異', 'Variance')]]}>
+            {costs.map(([l, s, a], i) => <tr key={l} className={i === 2 ? 'strong' : ''}><td>{l}</td><td className="n">{cash(s)}</td><td className="n">{cash(a)}</td><td className={a > s ? 'n neg' : 'n'}>{a > s ? '+' : ''}{num(a - s)}</td></tr>)}
+          </Table></section>}
+        {op && <FormModal title={t(`報工：${name(op)}`, `Report: ${name(op)}`)} submit={t('送出報工', 'Submit')} onClose={() => setOp(null)}
+          intro={t(`這道工序有 ${qty(op.waiting)} 件待加工。`, `${qty(op.waiting)} waiting at this operation.`)}
+          fields={[
+            { key: 'good', label: t('良品', 'Good'), type: 'number', value: op.waiting, step: '1' }, { key: 'scrap', label: t('報廢', 'Scrap'), type: 'number', value: 0, step: '1' },
+            { key: 'minutes', label: t('實際工時（分鐘）', 'Actual minutes'), type: 'number', value: Math.round((op.good + op.scrap ? 0 : op.setup_min) + op.run_min * op.waiting), min: 1 },
+            { key: 'reason', label: t('不良原因（有報廢時必填）', 'Reason (required if scrapping)'), type: 'select', options: reasonOptions(lang) }]}
+          onSubmit={v => act(`/operations/${op.id}/report`, v, t('報工完成', 'Work reported'))} />}
+      </Page>
+    );
+  }}</Load>;
+}
