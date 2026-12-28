@@ -1,6 +1,6 @@
 import { StrictMode, useCallback, useEffect, useMemo, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { api, ShellContext, type ApiError, type Lang } from './lib.tsx';
+import { api, ONLINE, ShellContext, type ApiError, type Lang } from './lib.tsx';
 import { Schedule, Shortages } from './pages/Control.tsx';
 import { Dashboard } from './pages/Dashboard.tsx';
 import { Items, ItemDetail } from './pages/Items.tsx';
@@ -79,6 +79,8 @@ function App() {
         <div className="brand">{t('晨風單車', 'Morning Breeze Cycles')}<small>{t('虛構的示範工廠', 'A fictional demo factory')}</small></div>
         <nav>{NAV.map(([key, zh, en]) => <a key={key} href={`#/${key}`} aria-current={page === key ? 'page' : undefined}>{t(zh, en)}</a>)}</nav>
         <div className="aside-foot">
+          {ONLINE && <p>{t('線上示範版。你輸入的資料只存在這個瀏覽器，可以放心操作。', 'Online demo. What you enter stays in this browser, so feel free to try anything.')}</p>}
+          <a href="https://github.com/JameLnwza/manufacturing-erp" target="_blank" rel="noopener">{t('原始碼（GitHub）', 'Source on GitHub')}</a>
           <button onClick={() => setLang(lang === 'zh' ? 'en' : 'zh')}>{lang === 'zh' ? 'English' : '繁體中文'}</button>
           <button onClick={() => confirm(t('重設後，你輸入的資料會全部清除，回到初始的示範工廠。確定嗎？', 'This erases everything you entered and rebuilds the demo factory. Continue?'))
             && act('/demo/reset', {}, t('示範資料已重設', 'Demo data has been reset'))}>{t('重設示範資料', 'Reset demo')}</button>

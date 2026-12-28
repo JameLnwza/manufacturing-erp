@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import type { AddressInfo } from 'node:net';
 import { after, before, test } from 'node:test';
 import { createApp } from '../server/app.ts';
-import { openDb } from '../server/db.ts';
+import { openDb } from '../server/node-db.ts';
 import { resetDemo } from '../server/seed.ts';
 
 const today = '2026-12-28';

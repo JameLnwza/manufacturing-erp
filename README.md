@@ -4,6 +4,8 @@
 
 *A small, working manufacturing ERP for a fictional bicycle maker, covering order to shipment. The interface is available in Traditional Chinese and English.*
 
+**[▶ 線上操作 / Live demo](https://jamelnwza.github.io/manufacturing-erp/)**：不需安裝或登入。資料只存在你的瀏覽器，可以放心操作，也能隨時重設。
+
 ![今日總覽](docs/dashboard.jpg)
 
 ## 功能
@@ -24,7 +26,7 @@
 
 ![生產排程](docs/schedule.jpg)
 
-## 執行
+## 在自己的電腦執行
 
 需要 Node.js 24 以上，不需另外安裝資料庫。
 
@@ -45,7 +47,9 @@ npm start
 - **工單保留當時的 BOM 與途程**：之後修改主檔，不會改寫歷史工單。
 - **示範資料是模擬出來的**：約 10 週的工廠歷史，全部透過和介面相同的商業邏輯產生，測試會核對帳目與單據一致。
 
-技術：TypeScript、Node.js、Express、SQLite、React、Vite。
+- **同一套邏輯，兩種執行方式**：本機版使用 Node.js 與 SQLite；線上版把同樣的程式和 SQLite（WebAssembly）放進瀏覽器。測試會確認兩者結果完全一致，全部通過才會部署。
+
+技術：TypeScript、Node.js、Express、SQLite、sql.js、React、Vite、GitHub Actions。
 
 ```
 server/  mrp.ts 計算引擎 · kitting.ts 齊套分析 · services.ts 交易 · queries.ts 查詢 · app.ts API · seed.ts 工廠模擬
@@ -58,7 +62,7 @@ docs/    截圖
 
 這是學習與展示用專案，不是可直接上線的系統：
 
-- 沒有登入與權限，預設只接受本機連線
+- 沒有登入與權限：本機版預設只接受本機連線，線上版的資料不會跨裝置同步
 - 沒有總帳、應收應付、發票與稅務
 - 每張銷售訂單只有一個品項；沒有批號／序號追溯與多倉
 - MRP 假設產能無限，工作日只排除週末，不含國定假日

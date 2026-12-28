@@ -27,7 +27,15 @@ export class ApiError extends Error {
   zh: string;
   constructor(zh: string, en: string) { super(en); this.zh = zh; }
 }
+export const ONLINE = import.meta.env.MODE === 'online';
+
 export async function api(path: string, method = 'GET', body?: unknown) {
+  if (ONLINE) {
+    const { localApi } = await import('./local.ts').catch(() => { throw new ApiError('載入失敗，請檢查網路後重新整理頁面', 'Could not load. Check your connection and reload'); });
+    const r = await localApi(path, method, body);
+    if (r.error) throw new ApiError(r.error.zh, r.error.en);
+    return r.data;
+  }
   let res: Response;
   try {
     res = await fetch('/api' + path, method === 'GET' ? {} : {

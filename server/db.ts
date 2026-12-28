@@ -1,7 +1,14 @@
-import { DatabaseSync } from 'node:sqlite';
-
-export type DB = DatabaseSync;
 export type Row = Record<string, any>;
+
+/** The small part of SQLite we use, so the same code runs on node:sqlite and in the browser. */
+export interface DB {
+  exec(sql: string): void;
+  prepare(sql: string): {
+    all(...params: any[]): Row[];
+    get(...params: any[]): Row | undefined;
+    run(...params: any[]): { lastInsertRowid: number | bigint };
+  };
+}
 
 const SCHEMA = `
 CREATE TABLE partners (
@@ -104,20 +111,15 @@ CREATE TABLE planned_orders (
 );
 `;
 
-export function openDb(path = ':memory:'): DB {
-  const db = new DatabaseSync(path);
-  db.exec('PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;');
-  if (!hasSchema(db)) db.exec(SCHEMA);
-  return db;
+export function ensureSchema(db: DB) {
+  if (!db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'items'").get()) db.exec(SCHEMA);
 }
-
-const hasSchema = (db: DB) => !!db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'items'").get();
 
 export function resetSchema(db: DB) {
   db.exec('PRAGMA foreign_keys = OFF');
   const objects = db.prepare(
     "SELECT type, name FROM sqlite_master WHERE type IN ('view','table') AND name NOT LIKE 'sqlite_%' ORDER BY type DESC",
-  ).all() as Row[];
+  ).all();
   for (const o of objects) db.exec(`DROP ${o.type} "${o.name}"`);
   db.exec(SCHEMA);
   db.exec('PRAGMA foreign_keys = ON');
@@ -136,6 +138,6 @@ export function tx<T>(db: DB, fn: () => T): T {
   }
 }
 
-export const all = (db: DB, sql: string, ...p: any[]) => db.prepare(sql).all(...p) as Row[];
-export const get = (db: DB, sql: string, ...p: any[]) => db.prepare(sql).get(...p) as Row | undefined;
+export const all = (db: DB, sql: string, ...p: any[]) => db.prepare(sql).all(...p);
+export const get = (db: DB, sql: string, ...p: any[]) => db.prepare(sql).get(...p);
 export const run = (db: DB, sql: string, ...p: any[]) => Number(db.prepare(sql).run(...p).lastInsertRowid);

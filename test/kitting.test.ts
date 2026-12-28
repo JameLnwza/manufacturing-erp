@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { addWorkdays } from '../server/dates.ts';
-import { all, get, openDb } from '../server/db.ts';
+import { all, get } from '../server/db.ts';
+import { openDb } from '../server/node-db.ts';
 import { allocateKits, kitDate } from '../server/kitting.ts';
 import * as q from '../server/queries.ts';
 import { resetDemo } from '../server/seed.ts';

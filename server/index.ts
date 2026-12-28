@@ -2,7 +2,7 @@ import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { createApp } from './app.ts';
 import { localToday } from './dates.ts';
-import { openDb } from './db.ts';
+import { openDb } from './node-db.ts';
 import { isEmpty, resetDemo } from './seed.ts';
 
 const root = join(import.meta.dirname, '..');
