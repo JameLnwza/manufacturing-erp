@@ -9,10 +9,10 @@ const round = (n: number, d = 2) => Math.round(n * 10 ** d) / 10 ** d;
 
 export const items = (c: Ctx) => all(c.db, `
   SELECT i.*, h.qty AS on_hand, ROUND(h.qty * i.std_cost, 2) AS value, p.name AS supplier, p.name_en AS supplier_en,
-    (SELECT COALESCE(SUM(qty - received), 0) FROM po_lines WHERE item_id = i.id) +
-    (SELECT COALESCE(SUM(qty - good - scrap), 0) FROM work_orders WHERE item_id = i.id AND status <> 'CLOSED') AS on_order,
-    ROUND((SELECT COALESCE(SUM(qty - shipped), 0) FROM sales_orders WHERE item_id = i.id AND status = 'OPEN') +
-    (SELECT COALESCE(SUM(required - issued), 0) FROM wo_materials m JOIN work_orders w ON w.id = m.wo_id WHERE m.item_id = i.id AND w.status <> 'CLOSED'), 3) AS reserved
+    ROUND((SELECT COALESCE(SUM(open_qty), 0) FROM open_po_lines WHERE item_id = i.id) +
+    (SELECT COALESCE(SUM(qty - good - scrap), 0) FROM open_work_orders WHERE item_id = i.id), 3) AS on_order,
+    ROUND((SELECT COALESCE(SUM(qty - shipped), 0) FROM so_lines WHERE item_id = i.id AND status = 'OPEN') +
+    (SELECT COALESCE(SUM(required - issued), 0) FROM wo_materials m JOIN open_work_orders w ON w.id = m.wo_id WHERE m.item_id = i.id), 3) AS reserved
   FROM items i JOIN on_hand h ON h.item_id = i.id LEFT JOIN partners p ON p.id = i.supplier_id
   ORDER BY CASE i.type WHEN 'FG' THEN 0 WHEN 'SA' THEN 1 ELSE 2 END, i.sku`);
 
@@ -37,12 +37,17 @@ export function item(c: Ctx, id: number) {
   };
 }
 
+export const workCenters = (c: Ctx) => all(c.db, 'SELECT * FROM work_centers ORDER BY code');
+export const settings = (c: Ctx): Row => ({ factory_name: get(c.db, "SELECT value FROM settings WHERE key = 'factory_name'")?.value ?? null });
+export const postings = (c: Ctx) => all(c.db, `SELECT p.*, i.sku, i.name, i.name_en, i.uom, o.name AS op, o.name_en AS op_en, o.seq
+  FROM postings p JOIN items i ON i.id = p.item_id LEFT JOIN wo_operations o ON p.kind = 'REPORT' AND o.id = p.source_id ORDER BY p.id DESC LIMIT 200`);
+
 export const partners = (c: Ctx) => all(c.db, 'SELECT * FROM partners ORDER BY code');
 
 export const salesOrders = (c: Ctx): Row[] => {
   const risk = atRisk(c);
-  return all(c.db, `SELECT s.*, i.sku, i.name, i.name_en, i.uom, p.name AS customer, p.name_en AS customer_en, h.qty AS on_hand
-    FROM sales_orders s JOIN items i ON i.id = s.item_id JOIN partners p ON p.id = s.customer_id JOIN on_hand h ON h.item_id = s.item_id
+  return all(c.db, `SELECT s.*, s.ref AS no, o.order_date, o.customer_ref, o.customer_id, i.sku, i.name, i.name_en, i.uom, p.name AS customer, p.name_en AS customer_en, h.qty AS on_hand
+    FROM so_lines s JOIN sales_orders o ON o.id = s.so_id JOIN items i ON i.id = s.item_id JOIN partners p ON p.id = o.customer_id JOIN on_hand h ON h.item_id = s.item_id
     ORDER BY s.status = 'OPEN' DESC, CASE WHEN s.status = 'OPEN' THEN s.due_date END, s.id DESC`)
     .map(s => ({ ...s, overdue: s.status === 'OPEN' && s.due_date < c.today, at_risk: s.status === 'OPEN' && risk.has(s.no) }));
 };
@@ -57,17 +62,19 @@ export const purchaseOrders = (c: Ctx): Row[] => {
   const lines = all(c.db, 'SELECT l.*, i.sku, i.name, i.name_en, i.uom FROM po_lines l JOIN items i ON i.id = l.item_id ORDER BY l.id');
   return all(c.db, `SELECT o.*, p.name AS supplier, p.name_en AS supplier_en FROM purchase_orders o JOIN partners p ON p.id = o.supplier_id
     ORDER BY o.status = 'OPEN' DESC, o.id DESC`)
-    .map(o => ({ ...o, lines: lines.filter(l => l.po_id === o.id).map(l => ({ ...l, overdue: l.received < l.qty && l.due_date < c.today })) }));
+    .map(o => ({ ...o, lines: lines.filter(l => l.po_id === o.id).map(l => ({ ...l, open: l.received < l.qty && !l.closed, overdue: l.received < l.qty && !l.closed && l.due_date < c.today })) }));
 };
+
+const isOpen = (w: Row) => w.status !== 'CLOSED' && w.status !== 'CANCELLED';
 
 export const workOrders = (c: Ctx): Row[] => all(c.db, `
   SELECT w.*, i.sku, i.name, i.name_en, i.uom,
     (SELECT COUNT(*) FROM wo_operations WHERE wo_id = w.id) AS ops,
     (SELECT COUNT(*) FROM wo_operations WHERE wo_id = w.id AND good + scrap > 0) AS ops_started
   FROM work_orders w JOIN items i ON i.id = w.item_id
-  ORDER BY w.status = 'CLOSED', CASE WHEN w.status <> 'CLOSED' THEN w.start_date END, w.id DESC`)
+  ORDER BY w.status IN ('CLOSED','CANCELLED'), CASE WHEN w.status NOT IN ('CLOSED','CANCELLED') THEN w.start_date END, w.id DESC`)
   .map(w => ({
-    ...w, overdue: w.status !== 'CLOSED' && w.due_date < c.today,
+    ...w, overdue: isOpen(w) && w.due_date < c.today,
     short: w.status === 'PLANNED' || w.status === 'RELEASED' ? shortages(c, w.id).length : 0,
   }));
 
@@ -100,13 +107,13 @@ function cost(c: Ctx, wo: Row, ops: Row[]) {
 
 /** Work orders with their real material-ready date, and the supplier or shop orders to chase, worst first. */
 export function kitting(c: Ctx) {
-  const wos = workOrders(c).filter(w => w.status !== 'CLOSED').map((w): Row => ({ ...w }));
+  const wos = workOrders(c).filter(isOpen).map((w): Row => ({ ...w }));
   const byId = new Map(wos.map(w => [w.id, w]));
   const itemById = new Map(all(c.db, 'SELECT id, sku, name, name_en, uom FROM items').map(i => [i.id, i]));
   const supplies = [
-    ...all(c.db, `SELECT 'PO' AS kind, l.id, p.no, l.item_id, l.qty - l.received AS qty, l.due_date, s.name AS source, s.name_en AS source_en
-      FROM po_lines l JOIN purchase_orders p ON p.id = l.po_id JOIN partners s ON s.id = p.supplier_id WHERE l.received < l.qty`),
-    ...all(c.db, "SELECT 'WO' AS kind, id, no, item_id, qty - good - scrap AS qty, due_date, '廠內' AS source, 'In-house' AS source_en, start_date, status FROM work_orders WHERE status <> 'CLOSED'"),
+    ...all(c.db, `SELECT 'PO' AS kind, l.id, l.no, l.item_id, l.open_qty AS qty, l.due_date, s.name AS source, s.name_en AS source_en
+      FROM open_po_lines l JOIN partners s ON s.id = l.supplier_id`),
+    ...all(c.db, "SELECT 'WO' AS kind, id, no, item_id, qty - good - scrap AS qty, due_date, '廠內' AS source, 'In-house' AS source_en, start_date, status FROM open_work_orders"),
   ];
   const byKey = new Map(supplies.map(s => [`${s.kind}${s.id}`, s]));
   const lines = allocateKits(
@@ -171,7 +178,7 @@ export function capacity(c: Ctx, weeks = 6) {
   const load = [
     ...all(c.db, `SELECT o.work_center_id AS wc, w.start_date AS date, 'firm' AS kind,
         CASE WHEN o.good + o.scrap = 0 THEN o.setup_min ELSE 0 END + o.run_min * MAX(0, w.qty - w.scrap - o.good) AS min
-      FROM wo_operations o JOIN work_orders w ON w.id = o.wo_id WHERE w.status <> 'CLOSED'`),
+      FROM wo_operations o JOIN open_work_orders w ON w.id = o.wo_id`),
     ...all(c.db, `SELECT r.work_center_id AS wc, p.release_date AS date, 'planned' AS kind, r.setup_min + r.run_min * p.qty AS min
       FROM planned_orders p JOIN routings r ON r.item_id = p.item_id
       WHERE p.firmed_as IS NULL AND p.kind = 'MAKE' AND p.run_id = (SELECT MAX(id) FROM mrp_runs)`),
@@ -192,11 +199,11 @@ export function capacity(c: Ctx, weeks = 6) {
 
 export function dashboard(c: Ctx) {
   const since = addDays(c.today, -30);
-  const otd = get(c.db, `SELECT COUNT(*) AS n, COALESCE(SUM(closed_date IS NOT NULL AND closed_date <= due_date), 0) AS ok FROM sales_orders
+  const otd = get(c.db, `SELECT COUNT(*) AS n, COALESCE(SUM(closed_date IS NOT NULL AND closed_date <= due_date), 0) AS ok FROM so_lines
     WHERE (status = 'CLOSED' AND closed_date >= ?) OR (status = 'OPEN' AND due_date < ?)`, since, c.today)!;
-  const q = get(c.db, "SELECT COALESCE(SUM(good),0) AS good, COALESCE(SUM(rejected),0) AS bad FROM quality_records WHERE kind = 'IPQC' AND date >= ?", since)!;
+  const q = get(c.db, "SELECT COALESCE(SUM(good),0) AS good, COALESCE(SUM(rejected),0) AS bad FROM postings WHERE kind = 'REPORT' AND reversed_on IS NULL AND date >= ?", since)!;
   const orders = salesOrders(c).filter(s => s.status === 'OPEN');
-  const wos = workOrders(c).filter(w => w.status !== 'CLOSED');
+  const wos = workOrders(c).filter(isOpen);
   const pos = purchaseOrders(c).filter(p => p.status === 'OPEN');
   const first = addDays(weekStart(c.today), -49);
   const output = all(c.db, "SELECT m.date, m.qty FROM stock_moves m JOIN items i ON i.id = m.item_id WHERE m.type = 'WO_RECEIPT' AND i.type = 'FG' AND m.date >= ?", first);
@@ -210,7 +217,7 @@ export function dashboard(c: Ctx) {
       const week = addDays(first, i * 7);
       return { label: week.slice(5), value: output.filter(o => weekStart(o.date) === week).reduce((n, o) => n + o.qty, 0) };
     }),
-    defects: all(c.db, "SELECT reason AS label, SUM(rejected) AS value FROM quality_records WHERE rejected > 0 AND kind = 'IPQC' AND date >= ? GROUP BY reason ORDER BY value DESC", since),
+    defects: all(c.db, "SELECT reason AS label, SUM(rejected) AS value FROM postings WHERE rejected > 0 AND kind = 'REPORT' AND reversed_on IS NULL AND date >= ? GROUP BY reason ORDER BY value DESC", since),
     attention: {
       overdue_so: orders.filter(s => s.overdue).map(s => s.no),
       risk_so: orders.filter(s => s.at_risk && !s.overdue).map(s => s.no),

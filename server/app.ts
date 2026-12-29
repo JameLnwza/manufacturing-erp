@@ -4,18 +4,44 @@ import { localToday } from './dates.ts';
 import { routes } from './routes.ts';
 import * as s from './services.ts';
 
-export function createApp(db: DB, today: () => string = localToday, staticDir?: string) {
+interface Options {
+  today?: () => string;
+  staticDir?: string;
+  /** Present when serving real data: no demo reset, and backups are available. */
+  factory?: { backupDir: string; status: { last: string | null; error: string | null }; backup: () => void };
+}
+
+export function createApp(db: DB, { today = localToday, staticDir, factory }: Options = {}) {
   const app = express();
   app.disable('x-powered-by');
-  app.use(express.json({ limit: '100kb' }));
+  // Refuse other host names, so a website cannot reach this program by pointing its own domain at this computer.
+  if (!process.env.HOST) {
+    app.use((req, _res, next) => {
+      if (!['localhost', '127.0.0.1', '[::1]'].includes((req.headers.host ?? '').replace(/:\d+$/, ''))) throw new s.BizError('不允許的主機名稱', 'Host not allowed', 403);
+      next();
+    });
+  }
+  app.use(express.json({ limit: '5mb' }));
 
   const api = express.Router();
+  api.get('/meta', (_req, res) => { res.json({ live: !!factory, backupDir: factory?.backupDir, ...factory?.status }); });
+  if (factory) {
+    api.get('/backup', (_req, res) => {
+      factory.backup();
+      const name = `my-factory-${today()}.db`;
+      // Never hand out an old copy as if it were current.
+      if (factory.status.error) throw new s.BizError(`備份失敗：${factory.status.error}`, `Backup failed: ${factory.status.error}`, 500);
+      res.download(name, name, { root: factory.backupDir });
+    });
+  }
   for (const r of routes) {
-    const method = r.method.toLowerCase() as 'get' | 'post' | 'patch';
+    if (factory && r.path === '/demo/reset') continue;
+    const method = r.method.toLowerCase() as 'get' | 'post' | 'patch' | 'delete';
     api[method](r.path, (req, res) => {
       // Requiring JSON means another website cannot post here without a CORS preflight, which we never grant.
       if (r.method !== 'GET' && !req.is('application/json')) throw new s.BizError('請使用 JSON 格式', 'JSON body required', 415);
-      res.json(r.run({ db, today: today() }, req.body ?? {}, req.params as Record<string, string>) ?? { ok: true });
+      const result = r.run({ db, today: today() }, req.body ?? {}, req.params as Record<string, string>);
+      res.json(result === undefined ? { ok: true } : result); // null is a real answer: nothing there yet
     });
   }
 

@@ -10,7 +10,14 @@ export interface DB {
   };
 }
 
+/** Raise this when SCHEMA changes, and add the step to MIGRATIONS so real data is kept. */
+export const SCHEMA_VERSION = 2;
+/** MIGRATIONS[n] is the SQL that takes a database from version n to n + 1. */
+export const MIGRATIONS: Record<number, string> = {};
+
 const SCHEMA = `
+PRAGMA user_version = ${SCHEMA_VERSION};
+CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE partners (
   id INTEGER PRIMARY KEY, kind TEXT NOT NULL CHECK (kind IN ('CUSTOMER','SUPPLIER')),
   code TEXT NOT NULL UNIQUE, name TEXT NOT NULL, name_en TEXT NOT NULL
@@ -19,6 +26,7 @@ CREATE TABLE items (
   id INTEGER PRIMARY KEY, sku TEXT NOT NULL UNIQUE, name TEXT NOT NULL, name_en TEXT NOT NULL,
   type TEXT NOT NULL CHECK (type IN ('FG','SA','RM')),   -- finished good / sub-assembly / raw material
   uom TEXT NOT NULL DEFAULT 'PCS',
+  whole INTEGER NOT NULL DEFAULT 1,                       -- 1 = only whole quantities
   lead_time INTEGER NOT NULL CHECK (lead_time >= 0),      -- workdays
   safety_stock REAL NOT NULL DEFAULT 0 CHECK (safety_stock >= 0),
   lot_min REAL NOT NULL DEFAULT 1 CHECK (lot_min >= 0),
@@ -45,8 +53,13 @@ CREATE TABLE routings (
 );
 CREATE TABLE sales_orders (
   id INTEGER PRIMARY KEY, no TEXT NOT NULL UNIQUE, customer_id INTEGER NOT NULL REFERENCES partners(id),
-  item_id INTEGER NOT NULL REFERENCES items(id), qty REAL NOT NULL CHECK (qty > 0), price REAL NOT NULL,
-  shipped REAL NOT NULL DEFAULT 0, order_date TEXT NOT NULL, due_date TEXT NOT NULL, closed_date TEXT,
+  order_date TEXT NOT NULL, customer_ref TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE so_lines (
+  id INTEGER PRIMARY KEY, so_id INTEGER NOT NULL REFERENCES sales_orders(id),
+  ref TEXT NOT NULL UNIQUE,                                -- order number, plus the line number if there are several
+  item_id INTEGER NOT NULL REFERENCES items(id), qty REAL NOT NULL CHECK (qty > 0), price REAL NOT NULL CHECK (price >= 0),
+  shipped REAL NOT NULL DEFAULT 0, due_date TEXT NOT NULL, closed_date TEXT,
   status TEXT NOT NULL DEFAULT 'OPEN' CHECK (status IN ('OPEN','CLOSED','CANCELLED')),
   CHECK (shipped >= 0 AND shipped <= qty)
 );
@@ -58,13 +71,14 @@ CREATE TABLE po_lines (
   id INTEGER PRIMARY KEY, po_id INTEGER NOT NULL REFERENCES purchase_orders(id),
   item_id INTEGER NOT NULL REFERENCES items(id), qty REAL NOT NULL CHECK (qty > 0), price REAL NOT NULL,
   received REAL NOT NULL DEFAULT 0, rejected REAL NOT NULL DEFAULT 0, due_date TEXT NOT NULL,
+  closed INTEGER NOT NULL DEFAULT 0,                       -- 1 = the rest will not be delivered
   CHECK (received >= 0 AND received <= qty)
 );
 CREATE TABLE work_orders (
   id INTEGER PRIMARY KEY, no TEXT NOT NULL UNIQUE, item_id INTEGER NOT NULL REFERENCES items(id),
   qty REAL NOT NULL CHECK (qty > 0), good REAL NOT NULL DEFAULT 0, scrap REAL NOT NULL DEFAULT 0,
   start_date TEXT NOT NULL, due_date TEXT NOT NULL, closed_date TEXT, pegs TEXT NOT NULL DEFAULT '',
-  status TEXT NOT NULL DEFAULT 'PLANNED' CHECK (status IN ('PLANNED','RELEASED','IN_PROGRESS','CLOSED')),
+  status TEXT NOT NULL DEFAULT 'PLANNED' CHECK (status IN ('PLANNED','RELEASED','IN_PROGRESS','CLOSED','CANCELLED')),
   CHECK (good + scrap <= qty)
 );
 -- Copied from the BOM / routing when the work order is created, so later master-data edits don't rewrite history.
@@ -79,16 +93,19 @@ CREATE TABLE wo_operations (
   good REAL NOT NULL DEFAULT 0, scrap REAL NOT NULL DEFAULT 0, actual_min REAL NOT NULL DEFAULT 0,
   UNIQUE (wo_id, seq)
 );
-CREATE TABLE quality_records (
-  id INTEGER PRIMARY KEY, date TEXT NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('IQC','IPQC')),
-  ref TEXT NOT NULL, item_id INTEGER NOT NULL REFERENCES items(id),
-  good REAL NOT NULL, rejected REAL NOT NULL, reason TEXT
+-- One row per receipt, issue, production report or shipment. Mistakes are reversed, never deleted.
+CREATE TABLE postings (
+  id INTEGER PRIMARY KEY, date TEXT NOT NULL, kind TEXT NOT NULL CHECK (kind IN ('RECEIPT','ISSUE','REPORT','SHIPMENT')),
+  ref TEXT NOT NULL, source_id INTEGER NOT NULL,           -- po_lines / work_orders / wo_operations / so_lines
+  item_id INTEGER NOT NULL REFERENCES items(id),
+  good REAL NOT NULL, rejected REAL NOT NULL DEFAULT 0, minutes REAL NOT NULL DEFAULT 0, reason TEXT, reversed_on TEXT
 );
 -- The stock ledger. Quantity on hand is never stored; it is always the sum of these rows.
 CREATE TABLE stock_moves (
   id INTEGER PRIMARY KEY, date TEXT NOT NULL, item_id INTEGER NOT NULL REFERENCES items(id),
   type TEXT NOT NULL CHECK (type IN ('OPENING','PO_RECEIPT','WO_ISSUE','WO_RECEIPT','SHIPMENT','ADJUST')),
-  qty REAL NOT NULL CHECK (qty <> 0), unit_cost REAL NOT NULL, ref TEXT NOT NULL
+  qty REAL NOT NULL CHECK (qty <> 0), unit_cost REAL NOT NULL, ref TEXT NOT NULL,
+  posting_id INTEGER REFERENCES postings(id)
 );
 CREATE INDEX stock_moves_item ON stock_moves(item_id);
 CREATE TRIGGER stock_moves_no_update BEFORE UPDATE ON stock_moves
@@ -98,6 +115,10 @@ CREATE TRIGGER stock_moves_no_delete BEFORE DELETE ON stock_moves
 CREATE VIEW on_hand AS
   SELECT i.id AS item_id, ROUND(COALESCE(SUM(m.qty), 0), 3) AS qty
   FROM items i LEFT JOIN stock_moves m ON m.item_id = i.id GROUP BY i.id;
+CREATE VIEW open_po_lines AS
+  SELECT l.*, p.no, p.supplier_id, ROUND(l.qty - l.received, 3) AS open_qty
+  FROM po_lines l JOIN purchase_orders p ON p.id = l.po_id WHERE l.received < l.qty AND l.closed = 0;
+CREATE VIEW open_work_orders AS SELECT * FROM work_orders WHERE status NOT IN ('CLOSED','CANCELLED');
 CREATE TABLE audit_log (
   id INTEGER PRIMARY KEY, date TEXT NOT NULL, action TEXT NOT NULL, ref TEXT NOT NULL, detail TEXT NOT NULL DEFAULT ''
 );
@@ -114,6 +135,8 @@ CREATE TABLE planned_orders (
 export function ensureSchema(db: DB) {
   if (!db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'items'").get()) db.exec(SCHEMA);
 }
+
+export const schemaVersion = (db: DB): number => db.prepare('PRAGMA user_version').get()!.user_version;
 
 export function resetSchema(db: DB) {
   db.exec('PRAGMA foreign_keys = OFF');

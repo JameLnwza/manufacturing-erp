@@ -12,6 +12,8 @@
     "dev:web": "vite",
     "build": "vite build",
     "build:online": "vite build --mode online",
+    "factory": "vite build --logLevel warn && node server/factory.ts",
+    "restore": "node server/restore.ts",
     "start": "vite build && node server/index.ts",
     "test": "node --test \"test/*.test.ts\"",
     "typecheck": "tsc --noEmit"

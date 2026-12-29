@@ -152,3 +152,15 @@ form label { display: grid; gap: 4px; font-weight: 600; }
 .aside-foot p { color: #a9c7be; font-size: 13px; padding: 0 10px; }
 .aside-foot a { color: #dcebe6; padding: 4px 10px; }
 @media (max-width: 760px) { .aside-foot { flex-wrap: wrap; align-items: center; } .aside-foot p { width: 100%; padding: 0; } }
+
+a.button { display: inline-block; padding: 6px 12px; border-radius: 6px; text-decoration: none; }
+a.button.primary { background: var(--brand); color: #fff; font-weight: 600; } a.button.primary:hover { background: #084737; }
+.banner.bad { background: var(--bad-bg); color: var(--bad); }
+.wrap { white-space: normal; } code { overflow-wrap: anywhere; }
+dialog.wide { width: min(860px, calc(100vw - 32px)); }
+.lines td { padding: 6px; } .lines td select { width: 260px; } .lines td input { width: 100%; min-width: 96px; } .lines tbody tr:hover { background: none; }
+.row-actions button + button { margin-left: 6px; }
+@media print {
+  aside, .actions, .note, .row-actions, [role=status], dialog { display: none !important; }
+  #root { display: block; } main { padding: 0; } .table { overflow: visible; }
+}

@@ -7,6 +7,7 @@ interface Shell {
   lang: Lang;
   version: number;
   /** Run a write, show the outcome, then refresh every open view. Resolves to true on success. */
+  say: (text: string, bad?: boolean) => void;
   act: (path: string, body?: unknown, done?: string | ((r: any) => string), method?: string) => Promise<boolean>;
 }
 export const ShellContext = createContext<Shell>(null!);
@@ -60,6 +61,9 @@ export function useData<T = any>(path: string): { data: T | undefined; error: Ap
   return state.path === path ? { data: state.data, error: state.error } : { data: undefined, error: undefined };
 }
 
+/** Which version this is: the demo, or a real factory (live). */
+export const useMeta = (): Row | undefined => useData('/meta').data;
+
 export const num = (n: number, d = 0) => n.toLocaleString('en-US', { maximumFractionDigits: d });
 export const qty = (n: number) => num(n, 3);
 export const cash = (n: number) => 'NT$' + num(Math.round(n));
@@ -100,7 +104,7 @@ export function WoStatus({ s }: { s: string }) {
   const t = useT();
   const map: Record<string, [Tone, string]> = {
     PLANNED: ['idle', t('已計畫', 'Planned')], RELEASED: ['warn', t('已下達', 'Released')],
-    IN_PROGRESS: ['run', t('生產中', 'In progress')], CLOSED: ['ok', t('已完工', 'Closed')],
+    IN_PROGRESS: ['run', t('生產中', 'In progress')], CLOSED: ['ok', t('已完工', 'Closed')], CANCELLED: ['idle', t('已取消', 'Cancelled')],
   };
   return <Tag tone={map[s][0]}>{map[s][1]}</Tag>;
 }
@@ -110,44 +114,59 @@ export function Item({ r, id }: { r: Row; id?: number }) {
   return <a className="item" href={`#/items/${id ?? r.item_id ?? r.id}`}><b>{r.sku}</b><span>{name(r)}</span></a>;
 }
 
-export function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
+export function Modal({ title, onClose, children, wide }: { title: string; onClose: () => void; children: ReactNode; wide?: boolean }) {
   const ref = useRef<HTMLDialogElement>(null);
   const t = useT();
   useEffect(() => { ref.current?.showModal(); }, []);
   return (
-    <dialog ref={ref} onClose={onClose} aria-label={title}>
+    <dialog ref={ref} className={wide ? 'wide' : undefined} onClose={onClose} aria-label={title}>
       <div className="dialog-head"><h2>{title}</h2><button className="quiet" onClick={() => ref.current?.close()} aria-label={t('關閉', 'Close')}>✕</button></div>
       {children}
     </dialog>
   );
 }
 
-export interface Field { key: string; label: string; type?: 'number' | 'date' | 'select'; value?: string | number; options?: [string | number, string][]; hint?: string; optional?: boolean; min?: string | number; step?: string }
+export interface Field { key: string; label: string; type?: 'text' | 'number' | 'date' | 'select'; value?: string | number | null; options?: [string | number, string][]; hint?: string; optional?: boolean; min?: string | number; step?: string }
+type Values = Record<string, string>;
+const initial = (fields: Field[], from: Row = {}): Values => Object.fromEntries(fields.map(f => [f.key, String(from[f.key] ?? f.value ?? (f.type === 'select' && !f.optional ? f.options?.[0]?.[0] : '') ?? '')]));
+/** Numbers go out as numbers and empty optional fields as null; the server does the real validation. */
+const outgoing = (fields: Field[], v: Values): Row => Object.fromEntries(fields.map(f => [f.key, v[f.key] === '' && f.optional ? null : f.type === 'number' ? Number(v[f.key]) : v[f.key]]));
 
-/** A small form in a dialog. Numbers are sent as numbers; the server does the real validation. */
-export function FormModal({ title, intro, fields, submit, onSubmit, onClose }: {
+function Control({ f, value, onChange, label }: { f: Field; value: string; onChange: (v: string) => void; label?: string }) {
+  if (f.type === 'select') return <select aria-label={label} required={!f.optional} value={value} onChange={e => onChange(e.target.value)}>{f.optional && <option value="">–</option>}{f.options!.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>;
+  return <input aria-label={label} type={f.type ?? 'text'} required={!f.optional} min={f.min ?? (f.type === 'number' ? 0 : undefined)} step={f.type === 'number' ? f.step ?? 'any' : undefined} value={value} onChange={e => onChange(e.target.value)} />;
+}
+
+/** A form in a dialog, optionally with a list of lines (order lines, BOM parts, operations). */
+export function FormModal({ title, intro, fields, submit, onSubmit, onClose, lines }: {
   title: string; intro?: ReactNode; fields: Field[]; submit: string; onSubmit: (v: Row) => Promise<boolean>; onClose: () => void;
+  lines?: { cols: Field[]; rows?: Row[]; min?: number; add: string; onPick?: (key: string, value: string) => Row };
 }) {
-  const [values, set] = useState<Record<string, string>>(() => Object.fromEntries(fields.map(f => [f.key, String(f.value ?? f.options?.[0]?.[0] ?? '')])));
+  const t = useT();
+  const [values, set] = useState(() => initial(fields));
+  const nextId = useRef(0);
+  const blank = (from?: Row) => ({ id: nextId.current++, v: initial(lines!.cols, from) });
+  const [rows, setRows] = useState(() => (lines ? (lines.rows ?? [{}]).map(r => blank(r)) : []));
   const [busy, setBusy] = useState(false);
   return (
-    <Modal title={title} onClose={onClose}>
+    <Modal title={title} onClose={onClose} wide={!!lines}>
       {intro && <p className="intro">{intro}</p>}
       <form onSubmit={async e => {
         e.preventDefault();
         setBusy(true);
-        const out = Object.fromEntries(fields.map(f => [f.key, f.type === 'number' ? Number(values[f.key]) : values[f.key]]));
+        const out = outgoing(fields, values);
+        if (lines) out.lines = rows.map(r => outgoing(lines.cols, r.v));
         if (await onSubmit(out)) onClose(); else setBusy(false);
       }}>
-        {fields.map(f => (
-          <label key={f.key}>{f.label}
-            {f.type === 'select'
-              ? <select value={values[f.key]} onChange={e => set({ ...values, [f.key]: e.target.value })}>{f.options!.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>
-              : <input type={f.type ?? 'text'} required={!f.optional} min={f.min ?? (f.type === 'number' ? 0 : undefined)} step={f.type === 'number' ? f.step ?? 'any' : undefined}
-                  value={values[f.key]} onChange={e => set({ ...values, [f.key]: e.target.value })} />}
-            {f.hint && <small>{f.hint}</small>}
-          </label>
-        ))}
+        {fields.map(f => <label key={f.key}>{f.label}<Control f={f} value={values[f.key]} onChange={v => set({ ...values, [f.key]: v })} />{f.hint && <small>{f.hint}</small>}</label>)}
+        {lines && <>
+          {rows.length > 0 && <div className="table lines"><table><thead><tr>{lines.cols.map(c => <th key={c.key}>{c.label}</th>)}<th /></tr></thead><tbody>
+            {rows.map((r, i) => <tr key={r.id}>{lines.cols.map(c => <td key={c.key}><Control f={c} label={`${c.label} ${i + 1}`} value={r.v[c.key]}
+              onChange={v => setRows(all => all.map(x => (x.id === r.id ? { ...x, v: { ...x.v, [c.key]: v, ...Object.fromEntries(Object.entries(lines.onPick?.(c.key, v) ?? {}).map(([k, n]) => [k, String(n ?? '')])) } } : x)))} /></td>)}
+              <td>{rows.length > (lines.min ?? 1) && <button type="button" className="quiet" aria-label={t(`移除第 ${i + 1} 行`, `Remove line ${i + 1}`)} onClick={() => setRows(all => all.filter(x => x.id !== r.id))}>✕</button>}</td></tr>)}
+          </tbody></table></div>}
+          <div><button type="button" onClick={() => setRows(all => [...all, blank()])}>{lines.add}</button></div>
+        </>}
         <button className="primary" disabled={busy}>{submit}</button>
       </form>
     </Modal>
@@ -162,6 +181,6 @@ export function useBusy() {
 
 export const REASONS: [string, string][] = [
   ['焊道氣孔', 'Weld porosity'], ['尺寸超差', 'Out of tolerance'], ['塗膜刮傷', 'Coating scratch'], ['偏擺超差', 'Wheel run-out'],
-  ['裝配損傷', 'Assembly damage'], ['煞車異音', 'Brake noise'], ['來料外觀不良', 'Incoming cosmetic defect'],
+  ['裝配損傷', 'Assembly damage'], ['煞車異音', 'Brake noise'], ['來料外觀不良', 'Incoming cosmetic defect'], ['其他', 'Other'],
 ];
-export const reasonOptions = (lang: Lang): [string, string][] => [['', '–'], ...REASONS.map(([zh, en]): [string, string] => [zh, lang === 'zh' ? zh : en])];
+export const reasonOptions = (lang: Lang): [string, string][] => [...REASONS.map(([zh, en]): [string, string] => [zh, lang === 'zh' ? zh : en])];

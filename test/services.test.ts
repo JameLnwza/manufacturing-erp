@@ -17,7 +17,7 @@ beforeEach(() => {
   customer = m.partner.get('C01')!;
 });
 const stock = (sku: string) => s.onHand(c, id.get(sku)!);
-const order = (qty: number, due = '2026-04-30') => s.createSalesOrder(c, { customer_id: customer, item_id: id.get('BK-CITY'), qty, due_date: due });
+const order = (qty: number, due = '2026-04-30') => ({ id: s.createSalesOrder(c, { customer_id: customer, lines: [{ item_id: id.get('BK-CITY'), qty, due_date: due }] }).line_ids[0] });
 const planned = () => all(c.db, 'SELECT p.*, i.sku FROM planned_orders p JOIN items i ON i.id = p.item_id WHERE run_id = (SELECT MAX(id) FROM mrp_runs)');
 const firmWo = (sku: string) => {
   s.executeMrp(c);
@@ -45,9 +45,9 @@ test('order to cash: order, plan, build, ship', () => {
   assert.equal(q.workOrder(c, wo.id).status, 'CLOSED');
 
   s.shipSalesOrder(c, so.id, 10);
-  assert.equal(get(c.db, 'SELECT status FROM sales_orders WHERE id = ?', so.id)!.status, 'OPEN');
+  assert.equal(get(c.db, 'SELECT status FROM so_lines WHERE id = ?', so.id)!.status, 'OPEN');
   s.shipSalesOrder(c, so.id, 20);
-  assert.equal(get(c.db, 'SELECT status FROM sales_orders WHERE id = ?', so.id)!.status, 'CLOSED');
+  assert.equal(get(c.db, 'SELECT status FROM so_lines WHERE id = ?', so.id)!.status, 'CLOSED');
   assert.equal(stock('BK-CITY'), 6);
 });
 
@@ -126,7 +126,7 @@ test('demo history is consistent: no negative stock and ledger agrees with docum
     resetDemo(db, today);
     assert.equal(get(db, 'SELECT COUNT(*) AS n FROM (SELECT SUM(qty) OVER (PARTITION BY item_id ORDER BY id) AS b FROM stock_moves) WHERE b < -0.001')!.n, 0);
     const one = (sql: string) => Math.round(get(db, sql)!.v * 1000);
-    assert.equal(one("SELECT -SUM(qty) AS v FROM stock_moves WHERE type = 'SHIPMENT'"), one('SELECT SUM(shipped) AS v FROM sales_orders'));
+    assert.equal(one("SELECT -SUM(qty) AS v FROM stock_moves WHERE type = 'SHIPMENT'"), one('SELECT SUM(shipped) AS v FROM so_lines'));
     assert.equal(one("SELECT SUM(qty) AS v FROM stock_moves WHERE type = 'PO_RECEIPT'"), one('SELECT SUM(received) AS v FROM po_lines'));
     assert.equal(one("SELECT SUM(qty) AS v FROM stock_moves WHERE type = 'WO_RECEIPT'"), one('SELECT SUM(good) AS v FROM work_orders'));
     assert.equal(one("SELECT -SUM(qty) AS v FROM stock_moves WHERE type = 'WO_ISSUE'"), one('SELECT SUM(issued) AS v FROM wo_materials'));

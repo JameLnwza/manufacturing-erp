@@ -79,8 +79,8 @@ export function seedMasterData(c: s.Ctx) {
   const partner = new Map(PARTNERS.map(([code, zh, en, kind]) =>
     [code, run(db, 'INSERT INTO partners (code, name, name_en, kind) VALUES (?,?,?,?)', code, zh, en, kind)]));
   const item = new Map(ITEMS.map(i => [i[0], run(db,
-    `INSERT INTO items (sku, name, name_en, type, uom, lead_time, safety_stock, lot_min, lot_multiple, std_cost, price, supplier_id)
-     VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`, ...i.slice(0, 11), i[11] ? partner.get(i[11])! : null)]));
+    `INSERT INTO items (sku, name, name_en, type, uom, lead_time, safety_stock, lot_min, lot_multiple, std_cost, price, whole, supplier_id)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`, ...i.slice(0, 11), i[4] === 'PCS' ? 1 : 0, i[11] ? partner.get(i[11])! : null)]));
   const center = new Map(CENTERS.map(w => [w[0], run(db, 'INSERT INTO work_centers (code, name, name_en, hours_per_day, rate) VALUES (?,?,?,?,?)', ...w)]));
   for (const [parent, lines] of Object.entries(BOM)) {
     for (const [sku, qty, scrap] of lines) run(db, 'INSERT INTO bom_lines VALUES (?,?,?,?)', item.get(parent)!, item.get(sku)!, qty, scrap);
@@ -108,8 +108,8 @@ function simulate(db: DB, today: string) {
   const { item, partner } = seedMasterData(c);
   const pick = <T>(a: T[]) => a[Math.floor(rnd() * a.length)];
   const newOrder = (qty: number, dueIn: number) => s.createSalesOrder(c, {
-    customer_id: partner.get(pick(['C01', 'C02', 'C03'])), item_id: item.get(rnd() < 0.58 ? 'BK-CITY' : 'BK-FOLD'),
-    qty, due_date: addWorkdays(c.today, dueIn),
+    customer_id: partner.get(pick(['C01', 'C02', 'C03'])),
+    lines: [{ item_id: item.get(rnd() < 0.58 ? 'BK-CITY' : 'BK-FOLD'), qty, due_date: addWorkdays(c.today, dueIn) }],
   });
 
   for (let day = 0; c.today < today; c.today = addDays(c.today, 1)) {
@@ -118,7 +118,7 @@ function simulate(db: DB, today: string) {
     if (day % 2 === 0) newOrder(5 + Math.floor(rnd() * 14), 9 + Math.floor(rnd() * 16));
 
     // Suppliers deliver on the due date, with the occasional delay or bad batch.
-    for (const l of all(db, 'SELECT l.*, i.uom FROM po_lines l JOIN items i ON i.id = l.item_id WHERE received < qty AND due_date <= ?', c.today)) {
+    for (const l of all(db, 'SELECT l.*, i.uom FROM po_lines l JOIN items i ON i.id = l.item_id WHERE received < qty AND closed = 0 AND due_date <= ?', c.today)) {
       if (rnd() < 0.35) continue;
       const open = l.qty - l.received;
       const bad = l.uom === 'PCS' && open < 500 && rnd() < 0.08 ? 1 + Math.floor(rnd() * 2) : 0;
@@ -141,7 +141,7 @@ function simulate(db: DB, today: string) {
       if (!s.shortages(c, w.id).length) s.issueMaterials(c, w.id);
     }
     // Ship when stock covers the whole order, starting two days before it is due.
-    for (const o of all(db, "SELECT * FROM sales_orders WHERE status = 'OPEN' AND due_date <= ? ORDER BY due_date", addWorkdays(c.today, 2))) {
+    for (const o of all(db, "SELECT * FROM so_lines WHERE status = 'OPEN' AND due_date <= ? ORDER BY due_date", addWorkdays(c.today, 2))) {
       if (s.onHand(c, o.item_id) >= o.qty) s.shipSalesOrder(c, o.id, o.qty);
     }
     // The planner runs MRP twice a week and firms what must start within a week.
