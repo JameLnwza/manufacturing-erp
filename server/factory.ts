@@ -1,5 +1,6 @@
 /** Your own factory: starts empty, has no reset button, and is backed up automatically. */
 import { exec } from 'node:child_process';
+import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { createApp } from './app.ts';
 import { dailyBackup, writeCopy } from './backup.ts';
@@ -34,6 +35,7 @@ if (other?.live) {
       console.error('備份失敗：', e);
     }
   };
+  mkdirSync(backupDir, { recursive: true });
   migrate(db, () => writeCopy(db, join(backupDir, `before-upgrade-${Date.now()}.db`)));
   backup();
   setInterval(backup, 10 * 60_000).unref();

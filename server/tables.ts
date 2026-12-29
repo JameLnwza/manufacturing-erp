@@ -52,6 +52,8 @@ const find = (c: s.Ctx, table: 'items' | 'partners' | 'work_centers', key: strin
 type Cells = Record<string, string>;
 interface Table {
   headers: string[];
+  /** Columns that older files do not have. Missing ones leave the saved value alone. */
+  optional?: string[];
   rows: (c: s.Ctx) => unknown[][];
   /** Save one line. */
   save?: (c: s.Ctx, r: Cells) => void;
@@ -62,11 +64,11 @@ const values = (rows: Row[]) => rows.map(r => Object.values(r));
 
 export const TABLES: Record<string, Table> = {
   partners: {
-    headers: ['類別', '代碼', '名稱'],
-    rows: c => all(c.db, 'SELECT * FROM partners ORDER BY kind, code').map(p => [KINDS[p.kind], p.code, p.name]),
+    headers: ['類別', '代碼', '名稱', '統一編號', '電話', '地址'], optional: ['統一編號', '電話', '地址'],
+    rows: c => all(c.db, 'SELECT * FROM partners ORDER BY kind, code').map(p => [KINDS[p.kind], p.code, p.name, p.tax_id, p.phone, p.address]),
     save: (c, r) => {
       const old = get(c.db, 'SELECT id FROM partners WHERE code = ?', r['代碼']);
-      s.savePartner(c, old?.id ?? null, { kind: code(KINDS, r['類別'], '類別'), code: r['代碼'], name: r['名稱'] });
+      s.savePartner(c, old?.id ?? null, { kind: code(KINDS, r['類別'], '類別'), code: r['代碼'], name: r['名稱'], tax_id: r['統一編號'], phone: r['電話'], address: r['地址'] });
     },
   },
   work_centers: {
@@ -78,9 +80,9 @@ export const TABLES: Record<string, Table> = {
     },
   },
   items: {
-    headers: ['料號', '品名', '類型', '單位', '只能整數', '前置天數', '安全庫存', '最小批量', '批量倍數', '標準單價', '售價', '供應商代碼'],
+    headers: ['料號', '品名', '類型', '單位', '只能整數', '前置天數', '安全庫存', '最小批量', '批量倍數', '標準單價', '售價', '供應商代碼', '平常一次做的數量'], optional: ['平常一次做的數量'],
     rows: c => all(c.db, 'SELECT i.*, p.code FROM items i LEFT JOIN partners p ON p.id = i.supplier_id ORDER BY i.type, i.sku')
-      .map(i => [i.sku, i.name, TYPES[i.type], i.uom, i.whole ? '是' : '否', i.lead_time, i.safety_stock, i.lot_min, i.lot_multiple, i.std_cost, i.price, i.code]),
+      .map(i => [i.sku, i.name, TYPES[i.type], i.uom, i.whole ? '是' : '否', i.lead_time, i.safety_stock, i.lot_min, i.lot_multiple, i.std_cost, i.price, i.code, i.cost_lot]),
     save: (c, r) => {
       const type = code(TYPES, r['類型'], '類型');
       const input: Row = {
@@ -88,6 +90,7 @@ export const TABLES: Record<string, Table> = {
         lead_time: number(r['前置天數'], '前置天數', 1), safety_stock: number(r['安全庫存'], '安全庫存'),
         lot_min: number(r['最小批量'], '最小批量'), lot_multiple: number(r['批量倍數'], '批量倍數'), price: number(r['售價'], '售價'),
         supplier_id: r['供應商代碼'] ? find(c, 'partners', 'code', r['供應商代碼']).id : null,
+        ...(r['平常一次做的數量'] === undefined ? {} : { cost_lot: number(r['平常一次做的數量'], '平常一次做的數量') }),
         ...(type === 'RM' ? { std_cost: number(r['標準單價'], '標準單價') } : {}), // cost of made items is always rolled up
       };
       const old = get(c.db, 'SELECT * FROM items WHERE sku = ?', r['料號']);
@@ -109,17 +112,23 @@ export const TABLES: Record<string, Table> = {
         .map(r => ({ work_center_id: find(c, 'work_centers', 'code', r['工作站代碼']).id, name: r['工序名稱'], setup_min: number(r['準備分鐘'], '準備分鐘'), run_min: number(r['單件分鐘'], '單件分鐘') }))),
   },
   stock: {
-    headers: ['料號', '數量'],
-    rows: c => values(all(c.db, 'SELECT i.sku, h.qty FROM items i JOIN on_hand h ON h.item_id = i.id ORDER BY i.sku')),
+    headers: ['料號', '數量', '原因'], optional: ['原因'],
+    rows: c => values(all(c.db, "SELECT i.sku, h.qty, '' AS reason FROM items i JOIN on_hand h ON h.item_id = i.id ORDER BY i.sku")),
     save: (c, r) => {
       if (r['數量'] === '') throw new s.BizError('數量不能空白', 'Quantity is required');
-      s.countStock(c, find(c, 'items', 'sku', r['料號']).id, number(r['數量'], '數量'));
+      s.countStock(c, find(c, 'items', 'sku', r['料號']).id, number(r['數量'], '數量'), r['原因']);
     },
+  },
+  holidays: {
+    headers: ['日期', '名稱'],
+    rows: c => values(all(c.db, 'SELECT date, name FROM holidays ORDER BY date')),
+    // Excel likes to turn 2027-01-01 into 2027/1/1.
+    save: (c, r) => s.addHolidays(c, { date: r['日期'].replaceAll('/', '-').replace(/-(\d)(?=-|$)/g, '-0$1'), name: r['名稱'] }),
   },
   // Export only
   sales: {
-    headers: ['訂單', '客戶', '料號', '品名', '數量', '已出貨', '單價', '接單日', '交期', '狀態', '結案日'],
-    rows: c => values(all(c.db, `SELECT l.ref, p.name AS customer, i.sku, i.name, l.qty, l.shipped, l.price, o.order_date, l.due_date, l.status, l.closed_date
+    headers: ['訂單', '客戶', '料號', '品名', '數量', '已出貨', '已退貨', '單價', '接單日', '交期', '狀態', '結案日'],
+    rows: c => values(all(c.db, `SELECT l.ref, p.name AS customer, i.sku, i.name, l.qty, l.shipped, l.returned, l.price, o.order_date, l.due_date, l.status, l.closed_date
       FROM so_lines l JOIN sales_orders o ON o.id = l.so_id JOIN partners p ON p.id = o.customer_id JOIN items i ON i.id = l.item_id ORDER BY l.id`)),
   },
   purchases: {
@@ -132,8 +141,8 @@ export const TABLES: Record<string, Table> = {
     rows: c => values(all(c.db, 'SELECT w.no, i.sku, i.name, w.qty, w.good, w.scrap, w.start_date, w.due_date, w.status, w.closed_date FROM work_orders w JOIN items i ON i.id = w.item_id ORDER BY w.id')),
   },
   ledger: {
-    headers: ['日期', '料號', '品名', '異動', '單據', '數量', '單位成本'],
-    rows: c => values(all(c.db, 'SELECT m.date, i.sku, i.name, m.type, m.ref, m.qty, m.unit_cost FROM stock_moves m JOIN items i ON i.id = m.item_id ORDER BY m.id')),
+    headers: ['日期', '料號', '品名', '異動', '單據', '數量', '單位成本', '備註'],
+    rows: c => values(all(c.db, 'SELECT m.date, i.sku, i.name, m.type, m.ref, m.qty, m.unit_cost, m.note FROM stock_moves m JOIN items i ON i.id = m.item_id ORDER BY m.id')),
   },
 };
 
@@ -150,10 +159,10 @@ export function importTable(c: s.Ctx, name: string, csv: unknown) {
   if (!t.save && !t.saveGroup) throw new s.BizError('這個表格只能匯出', 'This table is export only');
   if (typeof csv !== 'string') throw new s.BizError('沒有收到檔案內容', 'No file content');
   const [head, ...body] = parseCsv(csv);
-  const missing = t.headers.filter(h => !head?.includes(h));
+  const missing = t.headers.filter(h => !head?.includes(h) && !t.optional?.includes(h));
   if (missing.length) throw new s.BizError(`缺少欄位：${missing.join('、')}。請用匯出的檔案當範本`, `Missing columns: ${missing.join(', ')}. Use an exported file as the template`);
   if (!body.length) throw new s.BizError('檔案裡沒有資料', 'The file has no rows');
-  const rows = body.map(r => Object.fromEntries(t.headers.map(h => [h, r[head.indexOf(h)] ?? ''])) as Cells);
+  const rows = body.map(r => Object.fromEntries(t.headers.filter(h => head.includes(h)).map(h => [h, r[head.indexOf(h)] ?? ''])) as Cells);
   const at = (line: number, fn: () => void) => {
     try { fn(); } catch (e) {
       if (e instanceof s.BizError) throw new s.BizError(`第 ${line} 列：${e.zh}`, `Line ${line}: ${e.message}`);

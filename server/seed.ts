@@ -61,6 +61,10 @@ const OPENING: Record<string, number> = {
   'BK-CITY': 22, 'BK-FOLD': 16, 'FR-CITY': 14, 'FR-FOLD': 14, 'WS-700': 16, 'WS-20': 14, 'AL-TUBE': 260, PAINT: 25, HINGE: 40,
   'RIM-700': 80, 'RIM-20': 80, 'HUB-SET': 60, SPOKE: 4000, 'TIRE-700': 80, 'TIRE-20': 80, FORK: 60, DRIVE: 60, BRAKE: 60, COCKPIT: 60, CARTON: 100,
 };
+const REASONS = [
+  ['焊道氣孔', 'Weld porosity'], ['尺寸超差', 'Out of tolerance'], ['塗膜刮傷', 'Coating scratch'], ['偏擺超差', 'Wheel run-out'],
+  ['裝配損傷', 'Assembly damage'], ['煞車異音', 'Brake noise'], ['來料外觀不良', 'Incoming cosmetic defect'], ['其他', 'Other'],
+];
 const DEFECTS: Record<string, string[]> = {
   WELD: ['焊道氣孔', '焊道氣孔', '尺寸超差'], COAT: ['塗膜刮傷'], WHEEL: ['偏擺超差'], ASSY: ['裝配損傷'], TEST: ['煞車異音'],
 };
@@ -90,6 +94,9 @@ export function seedMasterData(c: s.Ctx) {
       run(db, 'INSERT INTO routings VALUES (?,?,?,?,?,?,?)', item.get(sku)!, (i + 1) * 10, center.get(wc)!, zh, en, setup, each));
   }
   s.rollUpCosts(c);
+  run(db, 'UPDATE items SET avg_cost = std_cost');
+  run(db, 'DELETE FROM reasons');
+  for (const r of REASONS) run(db, 'INSERT INTO reasons (name, name_en) VALUES (?,?)', ...r);
   for (const [sku, qty] of Object.entries(OPENING)) {
     const id = item.get(sku)!;
     run(db, "INSERT INTO stock_moves (date, item_id, type, qty, unit_cost, ref) SELECT ?, id, 'OPENING', ?, std_cost, 'OPENING' FROM items WHERE id = ?", c.today, qty, id);

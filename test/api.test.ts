@@ -19,7 +19,7 @@ const post = (path: string, body: unknown, type = 'application/json') =>
   fetch(base + path, { method: 'POST', headers: { 'content-type': type }, body: JSON.stringify(body) });
 
 test('every read endpoint answers', async () => {
-  for (const p of ['/dashboard', '/items', '/items/1', '/partners', '/sales-orders', '/purchase-orders', '/work-orders', '/work-orders/1', '/mrp', '/capacity', '/kitting', '/work-centers', '/settings', '/postings', '/export/items']) {
+  for (const p of ['/dashboard', '/items', '/items/1', '/partners', '/sales-orders', '/purchase-orders', '/work-orders', '/work-orders/1', '/mrp', '/capacity', '/kitting', '/work-centers', '/settings', '/reasons', '/holidays', '/reports/2026-12', '/postings', '/export/items']) {
     const r = await fetch(base + p);
     assert.equal(r.status, 200, p);
     await r.json();

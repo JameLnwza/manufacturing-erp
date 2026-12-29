@@ -7,6 +7,8 @@ import { Items, ItemDetail } from './pages/Items.tsx';
 import { Learn } from './pages/Learn.tsx';
 import { Mrp, Capacity } from './pages/Planning.tsx';
 import { Purchasing, Sales } from './pages/Orders.tsx';
+import { PrintDelivery, PrintPurchase } from './pages/Print.tsx';
+import { Report } from './pages/Report.tsx';
 import { Postings, Setup } from './pages/Setup.tsx';
 import { WorkOrder, WorkOrders } from './pages/Work.tsx';
 import './style.css';
@@ -14,7 +16,7 @@ import './style.css';
 const NAV: [string, string, string][] = [
   ['', '今日總覽', 'Today'], ['learn', '流程導覽', 'Guided tour'], ['sales', '銷售訂單', 'Sales orders'], ['mrp', '物料需求 MRP', 'MRP'],
   ['shortages', '缺料跟催', 'Shortages'], ['schedule', '生產排程', 'Schedule'], ['capacity', '產能負荷', 'Capacity'],
-  ['purchasing', '採購收貨', 'Purchasing'], ['work', '生產工單', 'Work orders'], ['items', '料件・BOM・庫存', 'Items, BOM, stock'], ['postings', '過帳與沖銷', 'Corrections'], ['setup', '基本資料與備份', 'Setup and backup'],
+  ['purchasing', '採購收貨', 'Purchasing'], ['work', '生產工單', 'Work orders'], ['items', '料件・BOM・庫存', 'Items, BOM, stock'], ['report', '月報表', 'Monthly report'], ['postings', '過帳與沖銷', 'Corrections'], ['setup', '基本資料與備份', 'Setup and backup'],
 ];
 
 function useRoute() {
@@ -70,6 +72,9 @@ function App() {
       case 'capacity': return <Capacity />;
       case 'purchasing': return <Purchasing />;
       case 'work': return id ? <WorkOrder key={id} id={id} /> : <WorkOrders />;
+      case 'report': return <Report />;
+      case 'delivery': return <PrintDelivery key={id} id={id} />;
+      case 'purchase': return <PrintPurchase key={id} id={id} />;
       case 'postings': return <Postings />;
       case 'setup': return <Setup />;
       case 'items': return id ? <ItemDetail key={id} id={id} /> : <Items />;

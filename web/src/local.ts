@@ -11,7 +11,7 @@ import { dispatch } from '../../server/routes.ts';
 import { isEmpty, resetDemo } from '../../server/seed.ts';
 import { BizError } from '../../server/services.ts';
 
-const KEY = 'erp-v2'; // change when the schema changes, so old saved data is not loaded
+const KEY = 'erp-v3'; // change when the schema changes, so old saved data is not loaded
 
 function store<T>(mode: IDBTransactionMode, use: (s: IDBObjectStore) => IDBRequest<T>): Promise<T> {
   return new Promise((resolve, reject) => {

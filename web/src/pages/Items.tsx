@@ -15,11 +15,12 @@ function itemFields(t: (zh: string, en: string) => string, suppliers: Row[], i?:
     { key: 'lot_min', label: t('最小批量', 'Minimum lot'), type: 'number', value: i?.lot_min ?? 0 }, { key: 'lot_multiple', label: t('批量倍數', 'Lot multiple'), type: 'number', value: i?.lot_multiple ?? 0, hint: t('0 表示不限制', '0 means no rule') },
     ...(!type || type === 'RM' ? [{ key: 'std_cost', label: t('標準單價', 'Standard price'), type: 'number' as const, value: i?.std_cost ?? 0, hint: type ? undefined : t('採購件才需要；自製件由 BOM 自動計算', 'Purchased parts only; made items are calculated from the BOM') },
       { key: 'supplier_id', label: t('主要供應商', 'Main supplier'), type: 'select' as const, optional: true, value: i?.supplier_id, options: suppliers.map((s): [number, string] => [s.id, `${s.code} ${s.name}`]) }] : []),
+    ...(type !== 'RM' ? [{ key: 'cost_lot', label: t('平常一次做的數量', 'Usual batch size'), type: 'number' as const, value: i?.cost_lot ?? 0, hint: t('自製件才需要。用來把準備工時平均分攤到每一件的成本', 'Made items only. Spreads setup time over the units when costing') }] : []),
     { key: 'price', label: t('售價', 'Selling price'), type: 'number', value: i?.price ?? 0 },
   ];
 }
 /** The form sends every field; keep only what applies to the item type. */
-const clean = ({ whole, std_cost, supplier_id, ...v }: Row, type: string): Row => ({ ...v, whole: Number(whole), ...(type === 'RM' ? { std_cost, supplier_id } : {}) });
+const clean = ({ whole, std_cost, supplier_id, cost_lot, ...v }: Row, type: string): Row => ({ ...v, whole: Number(whole), ...(type === 'RM' ? { std_cost, supplier_id } : { cost_lot }) });
 
 export function Items() {
   const t = useT();
@@ -37,7 +38,7 @@ export function Items() {
       actions={<><input type="search" placeholder={t('搜尋料號或品名', 'Search')} aria-label={t('搜尋料號或品名', 'Search')} value={find} onChange={e => setFind(e.target.value)} /><div className="seg" role="group" aria-label={t('篩選', 'Filter')}>{[['', t('全部', 'All')], ...Object.entries(types)].map(([k, l]) => <button key={k} aria-pressed={type === k} onClick={() => setType(k)}>{l}</button>)}</div><button className="primary" disabled={!partners.data} onClick={() => setAdding(true)}>{t('新增料件', 'New item')}</button></>}>
       <Load of={d}>{() => !d.data!.length ? <p className="empty">{t('還沒有料件。先建立採購件，再建立成品並設定它的 BOM。資料多的話，可以到「基本資料」用 Excel 匯入。', 'No items yet. Add purchased parts first, then a finished good with its BOM. For many items, import from Excel in Setup.')}</p> : <Table label={t('料件', 'Items')} head={[t('料件', 'Item'), t('類型', 'Type'), [t('現有', 'On hand')], [t('在途／在製', 'On order')], [t('已預定', 'Reserved')], [t('可用量', 'Available')], [t('安全庫存', 'Safety')], [t('單位成本', 'Unit cost')], [t('庫存金額', 'Value')], '']}>
         {d.data!.filter(i => (!type || i.type === type) && `${i.sku} ${name(i)}`.toLowerCase().includes(find.trim().toLowerCase())).map(i => { const avail = i.on_hand + i.on_order - i.reserved; return <tr key={i.id}>
-          <td><Item r={i} id={i.id} /></td><td>{types[i.type]}</td><td className="n">{qty(i.on_hand)} <small>{i.uom}</small></td><td className="n">{i.on_order ? qty(i.on_order) : ''}</td><td className="n">{i.reserved ? qty(i.reserved) : ''}</td><td className={avail < 0 ? 'n neg' : 'n'}>{qty(avail)}</td><td className="n">{qty(i.safety_stock)}</td><td className="n">{num(i.std_cost, 2)}</td><td className="n">{cash(i.value)}</td>
+          <td><Item r={i} id={i.id} /></td><td>{types[i.type]}</td><td className="n">{qty(i.on_hand)} <small>{i.uom}</small></td><td className="n">{i.on_order ? qty(i.on_order) : ''}</td><td className="n">{i.reserved ? qty(i.reserved) : ''}</td><td className={avail < 0 ? 'n neg' : 'n'}>{qty(avail)}</td><td className="n">{qty(i.safety_stock)}</td><td className="n">{num(i.type === 'RM' ? i.avg_cost : i.std_cost, 2)}</td><td className="n">{cash(i.value)}</td>
           <td>{i.on_hand < i.safety_stock && <Tag tone="warn">{t('低於安全庫存', 'Below safety')}</Tag>}</td></tr>; })}
       </Table>}</Load>
       {adding && <FormModal title={t('新增料件', 'New item')} submit={t('建立料件', 'Create item')} onClose={() => setAdding(false)} fields={itemFields(t, partners.data!.filter(p => p.kind === 'SUPPLIER'))}
@@ -58,7 +59,7 @@ export function ItemDetail({ id }: { id: string }) {
   const centers = useData<Row[]>('/work-centers');
   const { say } = useShell();
   const moves: Record<string, string> = {
-    OPENING: t('期初', 'Opening'), PO_RECEIPT: t('採購入庫', 'PO receipt'), WO_ISSUE: t('工單領料', 'Issued to work order'), WO_RECEIPT: t('完工入庫', 'Production receipt'), SHIPMENT: t('銷售出貨', 'Shipment'), ADJUST: t('盤點調整', 'Count adjustment'),
+    OPENING: t('期初', 'Opening'), PO_RECEIPT: t('採購入庫', 'PO receipt'), WO_ISSUE: t('工單領料', 'Issued to work order'), WO_RECEIPT: t('完工入庫', 'Production receipt'), SHIPMENT: t('銷售出貨', 'Shipment'), RETURN: t('客戶退貨', 'Customer return'), ADJUST: t('盤點調整', 'Count adjustment'),
   };
   return <Load of={d}>{() => {
     const i = d.data;
@@ -69,8 +70,11 @@ export function ItemDetail({ id }: { id: string }) {
           [t('類型', 'Type'), types[i.type]], [t('現有庫存', 'On hand'), `${qty(i.on_hand)} ${i.uom}`], [t('安全庫存', 'Safety stock'), qty(i.safety_stock)], [t('前置時間', 'Lead time'), t(`${i.lead_time} 工作天`, `${i.lead_time} workdays`)],
           [t('批量', 'Lot size'), t(`最少 ${qty(i.lot_min)}，倍數 ${qty(i.lot_multiple)}`, `min ${qty(i.lot_min)}, multiple ${qty(i.lot_multiple)}`)],
           [t('標準成本', 'Standard cost'), made ? t(`${num(i.std_cost, 2)}（料 ${num(i.std_material, 2)}＋工費 ${num(i.std_labor, 2)}）`, `${num(i.std_cost, 2)} (material ${num(i.std_material, 2)} + labor ${num(i.std_labor, 2)})`) : num(i.std_cost, 2)],
+          ...(made ? [] : [[t('實際平均進價', 'Average price paid'), num(i.avg_cost, 2)]]),
           ...(i.price ? [[t('售價／毛利率', 'Price / margin'), `${cash(i.price)} / ${Math.round((1 - i.std_cost / i.price) * 100)}%`]] : []), ...(i.supplier ? [[t('供應商', 'Supplier'), name(i, 'supplier')]] : []),
         ] as [string, string][]).map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}</dl>
+        {made && !i.cost_lot && i.lot_min <= 1 && i.routing.some((r: Row) => r.setup_min > 0) && <p className="banner">{t('準備工時目前整個算在一件上，單位成本會偏高。請按「修改」，填寫「平常一次做的數量」。', 'All setup time is charged to a single unit, so the unit cost is too high. Choose Edit and enter the usual batch size.')}</p>}
+        {!made && Math.abs(i.avg_cost - i.std_cost) > i.std_cost * 0.02 && <p className="banner">{t(`實際平均進價 ${num(i.avg_cost, 2)}，標準單價還是 ${num(i.std_cost, 2)}。產品成本是用標準單價算的。`, `The average price paid is ${num(i.avg_cost, 2)}, but the standard is still ${num(i.std_cost, 2)}. Product costs use the standard.`)} <button onClick={() => act(`/items/${i.id}`, { std_cost: Math.round(i.avg_cost * 100) / 100 }, t('標準單價已更新，產品成本已重算', 'Standard price updated and product costs recalculated'), 'PATCH')}>{t('更新標準單價', 'Update standard')}</button></p>}
         {made && <section><div className="section-head"><h2>{t('多階 BOM（每 1 單位用量，含損耗）', 'Multi-level BOM (per unit, scrap included)')}</h2><button disabled={!items.data} onClick={() => setForm('bom')}>{t('編輯 BOM', 'Edit BOM')}</button></div>
           {!i.bom.length ? <p className="empty">{t('還沒有 BOM。按「編輯 BOM」加入做這個料件要用的材料。', 'No BOM yet. Add the materials needed to make this item.')}</p> : <Table label="BOM" head={[t('階', 'Level'), t('料件', 'Item'), t('類型', 'Type'), [t('單階用量', 'Qty per parent')], [t('損耗率', 'Scrap')], [t('累計用量', 'Total qty')], [t('累計成本', 'Total cost')]]}>
             {i.bom.map((b: Row, n: number) => <tr key={n}><td>{b.level}</td><td style={{ paddingLeft: (b.level - 1) * 24 + 12 }}><Item r={b} /></td><td>{types[b.type]}</td><td className="n">{qty(b.qty)} <small>{b.uom}</small></td><td className="n">{b.scrap_pct ? b.scrap_pct + '%' : ''}</td><td className="n">{qty(b.total)}</td><td className="n">{num(b.cost, 2)}</td></tr>)}
@@ -81,8 +85,8 @@ export function ItemDetail({ id }: { id: string }) {
           </Table>}</section>}
         {i.where_used.length > 0 && <section><h2>{t('用在哪些產品', 'Where used')}</h2><ul className="plain">{i.where_used.map((w: Row) => <li key={w.id}><Item r={w} id={w.id} /> × {qty(w.qty)}</li>)}</ul></section>}
         <section><h2>{t('庫存異動帳（最近 60 筆）', 'Stock ledger (latest 60)')}</h2>
-          <Table label={t('庫存異動帳', 'Stock ledger')} head={[t('日期', 'Date'), t('異動', 'Type'), t('單據', 'Document'), [t('數量', 'Qty')], [t('結存', 'Balance')]]}>
-            {i.moves.map((m: Row) => <tr key={m.id}><td>{day(m.date)}</td><td>{moves[m.type]}</td><td>{['OPENING', 'COUNT'].includes(m.ref) ? '' : m.ref}</td><td className="n">{m.qty > 0 ? '+' : ''}{qty(m.qty)}</td><td className="n">{qty(m.balance)}</td></tr>)}
+          <Table label={t('庫存異動帳', 'Stock ledger')} head={[t('日期', 'Date'), t('異動', 'Type'), t('單據', 'Document'), [t('數量', 'Qty')], [t('結存', 'Balance')], t('備註', 'Note')]}>
+            {i.moves.map((m: Row) => <tr key={m.id}><td>{day(m.date)}</td><td>{moves[m.type]}</td><td>{['OPENING', 'COUNT'].includes(m.ref) ? '' : m.ref}</td><td className="n">{m.qty > 0 ? '+' : ''}{qty(m.qty)}</td><td className="n">{qty(m.balance)}</td><td>{m.note}</td></tr>)}
           </Table></section>
         {form === 'edit' && partners.data && <FormModal title={t('修改料件', 'Edit item')} submit={t('儲存', 'Save')} fields={itemFields(t, partners.data.filter(p => p.kind === 'SUPPLIER'), i)} onClose={() => setForm(null)}
           intro={t('前置時間、庫存或批量改了之後，要重新執行 MRP。', 'After changing lead time, stock or lot rules, run MRP again.')}
@@ -99,7 +103,7 @@ export function ItemDetail({ id }: { id: string }) {
           onSubmit={v => act(`/items/${i.id}/routing`, v, t('途程已儲存，成本已更新', 'Routing saved and cost updated'))} />}
         {form === 'count' && <FormModal title={t('盤點', 'Count stock')} submit={t('過帳差異', 'Post difference')} onClose={() => setForm(null)}
           intro={t(`帳上數量 ${qty(i.on_hand)}。輸入實際點到的數量，系統會記一筆調整。`, `Book quantity ${qty(i.on_hand)}. Enter what you counted and the difference is posted.`)}
-          fields={[{ key: 'counted', label: t('實際數量', 'Counted quantity'), type: 'number', value: i.on_hand }]}
+          fields={[{ key: 'counted', label: t('實際數量', 'Counted quantity'), type: 'number', value: i.on_hand }, { key: 'reason', label: t('差異原因（可不填）', 'Why it differs (optional)'), optional: true, hint: t('例如：試做用掉、破損、漏登', 'Such as: used for a sample, damaged, not recorded') }]}
           onSubmit={v => act(`/items/${i.id}/count`, v, r => r.diff ? t(`已調整 ${r.diff}`, `Adjusted by ${r.diff}`) : t('帳實相符，沒有調整', 'Counts match, nothing posted'))} />}
       </Page>
     );

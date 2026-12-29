@@ -24,7 +24,7 @@ export function createApp(db: DB, { today = localToday, staticDir, factory }: Op
   app.use(express.json({ limit: '5mb' }));
 
   const api = express.Router();
-  api.get('/meta', (_req, res) => { res.json({ live: !!factory, backupDir: factory?.backupDir, ...factory?.status }); });
+  api.get('/meta', (_req, res) => { res.json({ live: !!factory, today: today(), backupDir: factory?.backupDir, ...factory?.status }); });
   if (factory) {
     api.get('/backup', (_req, res) => {
       factory.backup();

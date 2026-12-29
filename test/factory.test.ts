@@ -155,6 +155,7 @@ test('CSV: tricky text survives a round trip', () => {
 test('a whole factory can be exported and imported into an empty one', () => {
   const from = blank();
   resetDemo(from.db, today);
+  s.addHolidays(from, { date: '2026-02-27', until: '2026-03-01', name: '連假' });
   const to = blank();
   const tables = Object.keys(TABLES).filter(t => TABLES[t].save || TABLES[t].saveGroup);
   for (const t of tables) importTable(to, t, exportTable(from, t).csv);

@@ -10,6 +10,7 @@ export function Mrp() {
   const [busy, run] = useBusy();
   const [picked, setPicked] = useState<Set<number>>(new Set());
   const [kind, setKind] = useState<'ALL' | 'MAKE' | 'BUY'>('ALL');
+  const [changed, setChanged] = useState<Record<number, string>>({}); // quantities the planner overrides
   const [grid, setGrid] = useState<number | null>(null);
   const data = mrp.data;
   const open: Row[] = useMemo(() => (data?.planned ?? []).filter((p: Row) => !p.firmed_as), [data]);
@@ -38,24 +39,24 @@ export function Mrp() {
             <h2>{t('建議單據', 'Suggested orders')}</h2>
             <div className="seg" role="group" aria-label={t('篩選', 'Filter')}>{([['ALL', t('全部', 'All')], ['MAKE', t('自製', 'Make')], ['BUY', t('採購', 'Buy')]] as const).map(([k, l]) =>
               <button key={k} aria-pressed={kind === k} onClick={() => setKind(k)}>{l} {k === 'ALL' ? open.length : open.filter(p => p.kind === k).length}</button>)}</div>
-            <button className="primary" disabled={busy || !chosen.length} onClick={() => run(() => act('/mrp/firm', { ids: chosen.map(p => p.id) }, r => t(`已建立 ${r.created.join('、')}`, `Created ${r.created.join(', ')}`)))}>
+            <button className="primary" disabled={busy || !chosen.length} onClick={() => run(() => act('/mrp/firm', { ids: chosen.map(p => p.id), changed: Object.fromEntries(chosen.filter(p => changed[p.id] !== undefined).map(p => [p.id, Number(changed[p.id])])) }, r => t(`已建立 ${r.created.join('、')}`, `Created ${r.created.join(', ')}`)))}>
               {t(`將勾選的 ${chosen.length} 筆轉為正式單據`, `Convert ${chosen.length} selected`)}</button>
           </div>
           {shown.length ? <Table label={t('建議單據', 'Suggested orders')} head={['', t('類型', 'Type'), t('料件', 'Item'), [t('數量', 'Qty')], t('開始日', 'Start'), t('需要日', 'Needed'), t('來源需求', 'Demand from'), t('支援訂單', 'Sales orders')]}>
             {shown.map(p => (
               <tr key={p.id}>
                 <td><input type="checkbox" checked={picked.has(p.id)} onChange={() => toggle(p.id)} aria-label={t(`選擇 ${p.sku}`, `Select ${p.sku}`)} /></td>
-                <td>{p.kind === 'MAKE' ? t('自製', 'Make') : t('採購', 'Buy')}</td><td><Item r={p} /></td><td className="n">{qty(p.qty)} <small>{p.uom}</small></td>
+                <td>{p.kind === 'MAKE' ? t('自製', 'Make') : t('採購', 'Buy')}</td><td><Item r={p} /></td><td className="n"><input className="cell" type="number" min="0" step="any" value={changed[p.id] ?? p.qty} onChange={e => setChanged(x => ({ ...x, [p.id]: e.target.value }))} aria-label={t(`${p.sku} 數量`, `Quantity of ${p.sku}`)} /> <small>{p.uom}</small></td>
                 <td>{day(p.release_date)} {p.late ? <Tag tone="bad">{t('來不及', 'Late')}</Tag> : null}</td><td>{day(p.due_date)}</td>
                 <td>{p.pegs.split(',').map((x: string) => x === 'SAFETY' ? t('安全庫存', 'Safety stock') : x).join('、')}</td><td>{p.roots.split(',').join('、')}</td>
               </tr>))}
-          </Table> : <p className="empty">{t('沒有待轉的建議，供需已平衡。', 'Nothing to convert. Supply covers demand.')}</p>}
+          </Table> : <p className="empty">{data.messages.some((m: Row) => m.type === 'EXCESS') ? t('沒有待轉的建議，但有供應多出來，請看下面的例外訊息。', 'Nothing to convert, but some supply is no longer needed. See the exceptions below.') : t('沒有待轉的建議，供需已平衡。', 'Nothing to convert. Supply covers demand.')}</p>}
         </section>
         {data.messages.length > 0 && <section>
           <h2>{t('例外訊息', 'Exceptions')}</h2>
           <ul className="messages">{data.messages.map((m: Row, i: number) => <li key={i}>
-            <Tag tone={m.type === 'OVERDUE' ? 'bad' : 'warn'}>{m.type === 'OVERDUE' ? t('逾期', 'Overdue') : t('需提前', 'Pull in')}</Tag>
-            <span><b>{m.ref}</b> {byId.get(m.itemId)?.sku} × {qty(m.qty)}：{m.type === 'OVERDUE' ? t(`原訂 ${day(m.from)} 完成，還沒進來，請跟催。`, `was due ${day(m.from)} and is still open. Follow up.`) : t(`原訂 ${day(m.from)}，需要提前到 ${day(m.to)}。`, `due ${day(m.from)}, needed by ${day(m.to)}.`)}</span>
+            <Tag tone={m.type === 'OVERDUE' ? 'bad' : 'warn'}>{m.type === 'OVERDUE' ? t('逾期', 'Overdue') : m.type === 'EXCESS' ? t('多出來', 'Not needed') : t('需提前', 'Pull in')}</Tag>
+            <span><a href={m.ref.startsWith('PO') ? '#/purchasing' : '#/schedule'}><b>{m.ref}</b></a> {byId.get(m.itemId)?.sku} × {qty(m.qty)}：{m.type === 'OVERDUE' ? t(`原訂 ${day(m.from)} 完成，還沒進來，請跟催。`, `was due ${day(m.from)} and is still open. Follow up.`) : m.type === 'EXCESS' ? t(`目前沒有訂單需要這 ${qty(m.qty)}，可以取消或減少。`, `no order needs these ${qty(m.qty)}. Cancel or reduce it.`) : t(`原訂 ${day(m.from)}，需要提前到 ${day(m.to)}。`, `due ${day(m.from)}, needed by ${day(m.to)}.`)}</span>
           </li>)}</ul>
         </section>}
         {record && <section>
@@ -82,13 +83,13 @@ export function Capacity() {
         'MRP assumes unlimited capacity, so check it separately. Hours from work orders and make suggestions are added up per work center by start week. Above 100%, consider overtime, outsourcing, or moving dates.')}>
       <Load of={d}>{() => <>
         <p className="legend"><i className="firm" />{t('正式工單', 'Work orders')}<i className="planned" />{t('MRP 建議（未轉單）', 'MRP suggestions')}</p>
-        <Table label={t('產能負荷', 'Capacity')} head={[t('工作站', 'Work center'), [t('每週可用', 'Per week')], ...d.data.weeks.map((w: string) => t(`${day(w)} 週`, `Week ${day(w)}`))]}>
+        <Table label={t('產能負荷', 'Capacity')} head={[t('工作站', 'Work center'), [t('一週可用', 'Full week')], ...d.data.weeks.map((w: string) => t(`${day(w)} 週`, `Week ${day(w)}`))]}>
           {d.data.centers.map((c: Row) => <tr key={c.id}><td className="item"><b>{c.code}</b><span>{name(c)}</span></td><td className="n">{num(c.available)} h</td>
             {c.load.map((l: Row, i: number) => {
-              const total = l.firm + l.planned, use = total / c.available, scale = 100 / Math.max(1, use);
-              return <td key={i} className="load" title={t(`正式 ${l.firm} h、建議 ${l.planned} h`, `Firm ${l.firm} h, suggested ${l.planned} h`)}>
-                <div className="meter"><i className="firm" style={{ width: `${l.firm / c.available * scale}%` }} /><i className="planned" style={{ width: `${l.planned / c.available * scale}%` }} /></div>
-                <span className={use > 1 ? 'neg' : ''}>{Math.round(use * 100)}%{use > 1 && t(' 超載', ' over')}</span> <small>{num(total, 1)} h</small></td>;
+              const total = l.firm + l.planned, use = l.available ? total / l.available : total ? Infinity : 0, scale = total / Math.max(l.available, total) * 100 / (total || 1);
+              return <td key={i} className="load" title={t(`正式 ${l.firm} h、建議 ${l.planned} h、可用 ${l.available} h`, `Firm ${l.firm} h, suggested ${l.planned} h, available ${l.available} h`)}>
+                <div className="meter"><i className="firm" style={{ width: `${l.firm * scale}%` }} /><i className="planned" style={{ width: `${l.planned * scale}%` }} /></div>
+                <span className={use > 1 ? 'neg' : ''}>{use === Infinity ? t('放假', 'Closed') : `${Math.round(use * 100)}%`}{use > 1 && t(' 超載', ' over')}</span> <small>{num(total, 1)} h</small></td>;
             })}</tr>)}
         </Table></>}</Load>
     </Page>

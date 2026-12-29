@@ -38,11 +38,11 @@ test('chasing a supplier: a new date moves the kit date, and MRP asks to be run 
   const late = before.chase.find(x => x.kind === 'PO')!;
   assert.ok(late, 'the demo factory should have a supplier to chase');
   const far = addWorkdays(c.today, 40);
-  assert.throws(() => s.reschedulePoLine(c, late.id, '2026-12-01'), /past/);
-  s.reschedulePoLine(c, late.id, far);
+  assert.throws(() => s.updatePoLine(c, late.id, { due_date: '2026-12-01' }), /past/);
+  s.updatePoLine(c, late.id, { due_date: far });
   assert.equal(get(c.db, 'SELECT due_date FROM po_lines WHERE id = ?', late.id)!.due_date, far);
   assert.equal(q.mrp(c)!.stale, true);
-  assert.match(get(c.db, "SELECT detail FROM audit_log WHERE action = 'PO_MOVE'")!.detail, new RegExp(late.due_date));
+  assert.match(get(c.db, "SELECT detail FROM audit_log WHERE action = 'PO_EDIT'")!.detail, new RegExp(late.due_date));
 });
 
 test('work orders can be moved, but a started one keeps its start date', () => {

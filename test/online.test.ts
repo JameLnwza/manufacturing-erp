@@ -18,7 +18,7 @@ test('the browser version gives exactly the same answers as the server version',
   for (const db of [server, browser]) resetDemo(db, today);
   const same = () => {
     for (const r of routes.filter(r => r.method === 'GET')) {
-      const path = r.path.replace(':table', 'ledger').replace(':id', '41').replace('/items/41', '/items/1');
+      const path = r.path.replace(':table', 'ledger').replace(':month', '2026-12').replace(':id', '41').replace('/items/41', '/items/1').replace('/sales-orders/41', '/sales-orders/1');
       assert.deepEqual(call(browser, 'GET', path), call(server, 'GET', path), path);
     }
   };

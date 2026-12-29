@@ -8,7 +8,7 @@
  *   4. Offset the due date by the lead time in workdays   -> planned release date
  *   5. Explode the planned order through the BOM          -> demand for the next level
  */
-import { addDays, addWorkdays, maxDate, weekStart } from './dates.ts';
+import { addDays, addWorkdays, maxDate, weekStart, type Holidays } from './dates.ts';
 
 export interface MrpItem {
   id: number; sku: string; made: boolean; whole: boolean;
@@ -16,7 +16,8 @@ export interface MrpItem {
 }
 export interface BomLine { parentId: number; componentId: number; qty: number; scrapPct: number }
 export interface Demand { itemId: number; qty: number; date: string; ref: string; roots?: string[] }
-export interface Supply { itemId: number; qty: number; date: string; ref: string }
+/** `started`: production is under way, so it is too late to cancel. */
+export interface Supply { itemId: number; qty: number; date: string; ref: string; started?: boolean }
 
 export interface PlannedOrder {
   itemId: number; kind: 'MAKE' | 'BUY'; qty: number;
@@ -25,7 +26,8 @@ export interface PlannedOrder {
   pegs: string[]; roots: string[];
 }
 export interface MrpMessage {
-  itemId: number; type: 'RESCHEDULE_IN' | 'OVERDUE'; ref: string; qty: number; from: string; to: string;
+  itemId: number; /** EXCESS: `qty` of this order is no longer needed by any demand or safety stock. */
+  type: 'RESCHEDULE_IN' | 'OVERDUE' | 'EXCESS'; ref: string; qty: number; from: string; to: string;
 }
 export interface MrpBucket {
   week: string; gross: number; scheduled: number; planned: number; projected: number; releases: number;
@@ -36,7 +38,7 @@ export interface MrpResult {
 }
 export interface MrpInput {
   today: string; items: MrpItem[]; bom: BomLine[]; onHand: Map<number, number>;
-  demands: Demand[]; supplies: Supply[]; weeks?: number;
+  demands: Demand[]; supplies: Supply[]; weeks?: number; holidays?: Holidays;
 }
 
 const EPS = 1e-6;
@@ -90,7 +92,8 @@ export function runMrp(input: MrpInput): MrpResult {
     const gross = demands.get(item.id) ?? [];
     const supplies = input.supplies.filter(s => s.itemId === item.id && s.qty > EPS)
       .sort((a, b) => a.date.localeCompare(b.date));
-    const planned = netItem(item, gross, supplies, input.onHand.get(item.id) ?? 0, today, result.messages);
+    const planned = netItem(item, gross, supplies, input.onHand.get(item.id) ?? 0, today, result.messages, input.holidays);
+    result.messages.push(...findExcess(item, gross, supplies, planned, input.onHand.get(item.id) ?? 0, today));
     result.planned.push(...planned);
 
     for (const p of planned) {
@@ -112,7 +115,7 @@ export function runMrp(input: MrpInput): MrpResult {
 }
 
 function netItem(
-  item: MrpItem, gross: Demand[], supplies: Supply[], onHand: number, today: string, messages: MrpMessage[],
+  item: MrpItem, gross: Demand[], supplies: Supply[], onHand: number, today: string, messages: MrpMessage[], holidays?: Holidays,
 ): PlannedOrder[] {
   // Overdue demand is still demand: treat it as needed today. Always include today, to check safety stock.
   const byDate = new Map<string, Demand[]>([[today, []]]);
@@ -150,7 +153,7 @@ function netItem(
       planned.push({
         itemId: item.id, kind: item.made ? 'MAKE' : 'BUY', qty,
         // Refilling safety stock is not urgent, so give it a normal lead time.
-        dueDate: shortForDemand ? date : maxDate(date, addWorkdays(today, item.leadTime)),
+        dueDate: shortForDemand ? date : maxDate(date, addWorkdays(today, item.leadTime, holidays)),
         releaseDate: '', late: false,
         pegs: shortForDemand ? unique(batch.map(d => d.ref)) : ['SAFETY'],
         roots: shortForDemand ? unique(batch.flatMap(d => d.roots ?? [d.ref])) : [],
@@ -171,10 +174,35 @@ function netItem(
   }
 
   for (const p of planned) {
-    p.releaseDate = addWorkdays(p.dueDate, -item.leadTime);
+    p.releaseDate = addWorkdays(p.dueDate, -item.leadTime, holidays);
     p.late = p.releaseDate < today;
   }
   return planned;
+}
+
+/**
+ * Open orders that could be cancelled or cut without ever dropping below safety stock, latest first.
+ * What the lot-size rule forces us to buy or make is not reported.
+ */
+function findExcess(item: MrpItem, gross: Demand[], supplies: Supply[], planned: PlannedOrder[], onHand: number, today: string): MrpMessage[] {
+  const events = [
+    ...gross.map(d => ({ date: maxDate(d.date, today), qty: -d.qty })),
+    ...supplies.map(s => ({ date: maxDate(s.date, today), qty: s.qty })),
+    ...planned.map(p => ({ date: p.dueDate, qty: p.qty })),
+  ];
+  const balance = (date: string) => events.reduce((n, e) => (e.date <= date ? n + e.qty : n), onHand);
+  const out: MrpMessage[] = [];
+  for (const s of [...supplies].reverse()) {
+    if (s.started) continue;
+    const due = maxDate(s.date, today);
+    const spare = Math.min(...[due, ...events.map(e => e.date)].filter(d => d >= due).map(balance)) - item.safetyStock;
+    const need = s.qty - spare;
+    const cut = round3(s.qty - (need > EPS ? lotSize(need, item) : 0));
+    if (spare <= EPS || cut <= EPS) continue;
+    out.push({ itemId: item.id, type: 'EXCESS', ref: s.ref, qty: cut, from: s.date, to: s.date });
+    events.push({ date: due, qty: -cut }); // so the next order is judged without it
+  }
+  return out;
 }
 
 function buildBuckets(

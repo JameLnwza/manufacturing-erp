@@ -126,7 +126,7 @@ export function Modal({ title, onClose, children, wide }: { title: string; onClo
   );
 }
 
-export interface Field { key: string; label: string; type?: 'text' | 'number' | 'date' | 'select'; value?: string | number | null; options?: [string | number, string][]; hint?: string; optional?: boolean; min?: string | number; step?: string }
+export interface Field { key: string; label: string; type?: 'text' | 'number' | 'date' | 'select'; value?: string | number | null; options?: [string | number, string][]; hint?: string; optional?: boolean; min?: string | number; max?: string; step?: string }
 type Values = Record<string, string>;
 const initial = (fields: Field[], from: Row = {}): Values => Object.fromEntries(fields.map(f => [f.key, String(from[f.key] ?? f.value ?? (f.type === 'select' && !f.optional ? f.options?.[0]?.[0] : '') ?? '')]));
 /** Numbers go out as numbers and empty optional fields as null; the server does the real validation. */
@@ -134,7 +134,7 @@ const outgoing = (fields: Field[], v: Values): Row => Object.fromEntries(fields.
 
 function Control({ f, value, onChange, label }: { f: Field; value: string; onChange: (v: string) => void; label?: string }) {
   if (f.type === 'select') return <select aria-label={label} required={!f.optional} value={value} onChange={e => onChange(e.target.value)}>{f.optional && <option value="">–</option>}{f.options!.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select>;
-  return <input aria-label={label} type={f.type ?? 'text'} required={!f.optional} min={f.min ?? (f.type === 'number' ? 0 : undefined)} step={f.type === 'number' ? f.step ?? 'any' : undefined} value={value} onChange={e => onChange(e.target.value)} />;
+  return <input aria-label={label} type={f.type ?? 'text'} required={!f.optional} min={f.min ?? (f.type === 'number' ? 0 : undefined)} max={f.max} step={f.type === 'number' ? f.step ?? 'any' : undefined} value={value} onChange={e => onChange(e.target.value)} />;
 }
 
 /** A form in a dialog, optionally with a list of lines (order lines, BOM parts, operations). */
@@ -179,8 +179,19 @@ export function useBusy() {
   return [busy, wrap] as const;
 }
 
-export const REASONS: [string, string][] = [
-  ['焊道氣孔', 'Weld porosity'], ['尺寸超差', 'Out of tolerance'], ['塗膜刮傷', 'Coating scratch'], ['偏擺超差', 'Wheel run-out'],
-  ['裝配損傷', 'Assembly damage'], ['煞車異音', 'Brake noise'], ['來料外觀不良', 'Incoming cosmetic defect'], ['其他', 'Other'],
-];
-export const reasonOptions = (lang: Lang): [string, string][] => [...REASONS.map(([zh, en]): [string, string] => [zh, lang === 'zh' ? zh : en])];
+/** The reasons this factory uses, for a select box. */
+export function useReasons(): [string, string][] {
+  const { lang } = useShell();
+  return (useData<Row[]>('/reasons').data ?? []).map(r => [r.name, lang === 'zh' ? r.name : r.name_en]);
+}
+
+/** The server's date, so that forms and calculations always agree on what "today" is. */
+export function useToday(): string {
+  return useMeta()?.today ?? new Date(Date.now() - new Date().getTimezoneOffset() * 6e4).toISOString().slice(0, 10);
+}
+/** Lets work be entered later with the day it really happened. */
+export function useDateField(): Field {
+  const t = useT();
+  const today = useToday();
+  return { key: 'date', label: t('發生日期', 'Date it happened'), type: 'date', value: today, max: today, hint: t('補登前幾天的紀錄時才需要改', 'Change this only when entering something late') };
+}
